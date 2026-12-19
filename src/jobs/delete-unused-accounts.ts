@@ -14,8 +14,9 @@ export const DELETE_UNUSED_ACCOUNTS = 'accounts.delete-unused';
  * Module 2 adds orders: extend `hasRetainedRecords` so an account with any order,
  * payment, invoice or wallet entry is never deleted by this job.
  */
-export async function hasRetainedRecords(_userId: string): Promise<boolean> {
-  return false;
+export async function hasRetainedRecords(userId: string): Promise<boolean> {
+  const orders = await prisma.order.count({ where: { customer: { userId } } });
+  return orders > 0;
 }
 
 export async function deleteUnusedAccounts(now = new Date()) {

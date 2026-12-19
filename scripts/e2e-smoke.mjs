@@ -1,11 +1,15 @@
 /**
  * End-to-end smoke check against a running local stack (no test framework needed):
- *   vendor applies → admin approves → vendor adds a product → admin approves it →
+ *   Module 1: vendor applies → admin approves → vendor adds a product → admin approves it →
  *   a customer finds it by search → every role is limited to what it may see.
+ *   Module 2: three-vendor cart → one master order and three sub-orders → mock PayFast payment
+ *   confirmed only by the server ITN → invoices → vendors see only their own parcels → a failed
+ *   payment releases stock → public tracking.
  *
  *   node scripts/e2e-smoke.mjs [baseUrl]        default http://localhost:5173/api/v1 (through the Vite proxy)
  *
- * Needs DEV_OUTBOX=true on the API (reads the emailed 2FA codes) and the seed data.
+ * Needs DEV_OUTBOX=true and PAYFAST_MODE=mock on the API (reads the emailed 2FA codes, uses the
+ * mock payment page) and the seed data.
  */
 const BASE = process.argv[2] ?? 'http://localhost:5173/api/v1';
 const PASSWORD = 'Martify#Test2026';
@@ -121,6 +125,67 @@ const settingByMarketplace = await call('PUT', '/admin/settings', { token: admin
 check(settingByMarketplace.status === 403, 'marketplace admin cannot change money rules');
 const log = await call('GET', `/admin/audit-logs?q=vendor.approve`, { token: tokens.super });
 check(log.data.items.some((l) => l.entityId === pending.uuid && l.before?.status === 'PENDING' && l.after?.status === 'APPROVED'), 'vendor approval is in the audit log with before/after');
+
+// ───────────── Module 2: cart, checkout, payment, orders
+const karoo = await login('vendor.karoo@martify.test');
+const coastal = await login('vendor.coastal@martify.test');
+const ubuntu = tokens.otherVendor;
+const payWith = async (reference, outcome) => {
+  const res = await fetch(`${BASE}/dev/payfast/complete`, { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ m_payment_id: reference, outcome }) });
+  return res.status;
+};
+const fill = async (items) => {
+  await call('DELETE', '/cart', { token: customer });
+  for (const it of items) await call('POST', '/cart/items', { token: customer, body: it });
+};
+
+await fill([{ productId: 'fluted-stoneware-vase', quantity: 1 }, { productId: 'rooibos-linen-tea-towels-3', quantity: 1 }, { productId: 'mop-and-bucket-set', quantity: 1 }]);
+const cart = await call('GET', '/cart', { token: customer });
+check(cart.status === 200 && cart.data.parcels.length === 3 && cart.data.canCheckout, `cart has three vendor parcels (total R${cart.data?.total})`);
+const addresses = await call('GET', '/account/addresses', { token: customer });
+const addressId = addresses.data.items[0].id;
+const placed = await call('POST', '/checkout', { token: customer, body: { deliveryMethod: 'HOME_DELIVERY', addressId, acceptTerms: true } });
+check(placed.status === 201 && placed.data.order.parcels.length === 3, `checkout makes one order with three sub-orders (${placed.data?.order?.orderNumber ?? placed.status})`);
+check(placed.data?.order?.total === cart.data.total, 'order total equals the server cart total');
+const orderNumber = placed.data.order.orderNumber;
+const unpaid = await call('GET', `/account/orders/${orderNumber}/payment-status`, { token: customer });
+check(unpaid.data.paymentState === 'UNPAID', 'order stays unpaid until PayFast notifies the server');
+check((await payWith(placed.data.payment.reference, 'COMPLETE')) === 303, 'mock PayFast page sends the ITN and returns the browser');
+const paid = await call('GET', `/account/orders/${orderNumber}`, { token: customer });
+check(paid.data.paymentState === 'PAID' && paid.data.parcels.every((p) => p.status === 'AWAITING_VENDOR_PROCESSING'), 'server-verified ITN marks the order paid');
+check(paid.data.parcels.every((p) => p.invoice?.invoiceNumber), 'one invoice per parcel is issued');
+const karooParcel = paid.data.parcels.find((p) => p.vendor.id === 'karoo-craft-co');
+const pdfRes = await fetch(`${BASE}/account/invoices/${karooParcel.invoice.id}/pdf`, { headers: { Authorization: `Bearer ${customer}` } });
+check(pdfRes.status === 200 && (await pdfRes.text()).startsWith('%PDF-'), 'customer downloads an invoice PDF');
+
+for (const [who, token, slug] of [['karoo', karoo, 'karoo-craft-co'], ['coastal', coastal, 'coastal-office-supply'], ['ubuntu', ubuntu, 'ubuntu-home-and-tech']]) {
+  const mine = await call('GET', '/vendor/orders?view=to_process', { token });
+  const parcel = paid.data.parcels.find((p) => p.vendor.id === slug);
+  const foreign = mine.data.items.some((s) => paid.data.parcels.some((p) => p.id === s.id && p.vendor.id !== slug));
+  check(mine.data.items.some((s) => s.id === parcel.id) && !foreign, `${who} sees its own parcel and no other vendor's`);
+}
+const otherParcel = paid.data.parcels.find((p) => p.vendor.id === 'ubuntu-home-and-tech');
+check((await call('GET', `/vendor/orders/${otherParcel.id}`, { token: karoo })).status === 404, "a vendor cannot open another vendor's sub-order");
+const moved = await call('POST', `/vendor/orders/${karooParcel.id}/status`, { token: karoo, body: { status: 'PROCESSING', reason: 'Packing' } });
+check(moved.status === 200 && moved.data.history.at(-1).status === 'PROCESSING' && moved.data.history.at(-1).at, 'vendor status change is saved with its time');
+const skip = await call('POST', `/vendor/orders/${karooParcel.id}/status`, { token: karoo, body: { status: 'DELIVERED' } });
+check(skip.status === 403, 'vendor cannot skip to an invalid status');
+
+const avail = async () => (await call('POST', '/cart/preview', { body: { items: [{ productId: 'packing-tape-6-rolls', quantity: 1 }] } })).data.items[0].available;
+const before = await avail();
+await fill([{ productId: 'packing-tape-6-rolls', quantity: 1 }]);
+const failing = await call('POST', '/checkout', { token: customer, body: { deliveryMethod: 'RETAIL_POINT', retailPointId: 'RP-GP-0001', acceptTerms: true } });
+check(failing.status === 201 && (await avail()) === before - 1, 'checkout reserves warehouse stock (Retail Point collection)');
+await payWith(failing.data.payment.reference, 'FAILED');
+const failed = await call('GET', `/account/orders/${failing.data.order.orderNumber}/payment-status`, { token: customer });
+check(failed.data.paymentState === 'FAILED' && (await avail()) === before, 'a failed payment releases the reserved stock');
+
+const tracked = await call('POST', '/track', { body: { orderNumber, email: 'customer@martify.test' } });
+check(tracked.status === 200 && tracked.data.parcels.length === 3, 'public tracking works with order number and email');
+check((await call('POST', '/track', { body: { orderNumber, email: 'nobody@example.test' } })).status === 404, 'tracking with the wrong email is refused');
+const adminOrders = await call('GET', `/admin/orders?q=${orderNumber}`, { token: admin });
+check(adminOrders.data.items.length === 1, 'admin finds the order');
+check((await call('GET', '/admin/orders', { token: customer })).status === 403, 'customer cannot open admin orders');
 
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} CHECK(S) FAILED`}`);
 process.exit(failures ? 1 : 0);

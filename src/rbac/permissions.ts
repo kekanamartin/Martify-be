@@ -39,6 +39,17 @@ export const PERMISSIONS = {
   'settings.commercial.write': { module: 'Settings', description: 'Change commissions, fees, limits and payout rules' },
   'website.manage': { module: 'Settings', description: 'Change banners and homepage content' },
   'warehouses.read': { module: 'Logistics', description: 'View all warehouses, DCs and Retail Points' },
+  'orders.read': { module: 'Orders', description: 'View every order, sub-order and its status history' },
+  'orders.manage': { module: 'Orders', description: 'Change order statuses and cancel orders' },
+  'payments.read': { module: 'Payments', description: 'View payments, PayFast notifications and refunds' },
+  'payments.refund': { module: 'Payments', description: 'Send refunds to PayFast' },
+  'promotions.manage': { module: 'Marketing', description: 'Create and edit coupons and promotions' },
+  'reviews.moderate': { module: 'Reviews', description: 'Publish or reject customer reviews' },
+  'support.manage': { module: 'Support', description: 'Reply to and close customer support tickets' },
+  'notifications.manage': { module: 'Settings', description: 'Edit email and notification templates' },
+  'retailpoints.manage': { module: 'Logistics', description: 'Add and edit Retail Points' },
+  'reports.read': { module: 'Reports', description: 'View and export sales reports' },
+  'privacy.manage': { module: 'Customers', description: 'Process customer data deletion requests' },
   // Location staff (scoped to their assigned location)
   'warehouse.portal': { module: 'Warehouse', description: 'Use the warehouse dashboard for the assigned warehouse' },
   'dc.portal': { module: 'Distribution', description: 'Use the DC dashboard for the assigned distribution centre' },
@@ -47,6 +58,7 @@ export const PERMISSIONS = {
   // Vendors (scoped to their own business)
   'vendor.portal': { module: 'Vendor', description: 'Use Vendor Central for the own business' },
   'vendor.products.write': { module: 'Vendor', description: 'Add and edit own products and stock (approved vendors only)' },
+  'vendor.orders': { module: 'Vendor', description: 'See and process the own sub-orders, reviews and sales reports' },
   // Customers (own account)
   'account.self': { module: 'Account', description: 'Manage the own profile and addresses' },
 } as const;
@@ -63,18 +75,23 @@ export const ROLES: Record<RoleKey, { name: string; description: string; isStaff
     permissions: [
       'admin.dashboard', 'vendors.read', 'vendors.review', 'vendors.documents.read', 'catalogue.manage', 'products.read',
       'products.moderate', 'customers.read', 'customers.manage', 'website.manage', 'settings.read', 'warehouses.read',
+      'orders.read', 'orders.manage', 'payments.read', 'promotions.manage', 'reviews.moderate', 'support.manage',
+      'notifications.manage', 'retailpoints.manage', 'reports.read', 'privacy.manage',
     ],
   },
   FINANCE_ADMIN: {
     name: 'Finance Admin',
     description: 'Payments, wallets, payouts',
     isStaff: true,
-    permissions: ['admin.dashboard', 'vendors.read', 'vendors.documents.read', 'vendors.bank.verify', 'settings.read', 'settings.commercial.write'],
+    permissions: [
+      'admin.dashboard', 'vendors.read', 'vendors.documents.read', 'vendors.bank.verify', 'settings.read', 'settings.commercial.write',
+      'orders.read', 'payments.read', 'payments.refund', 'reports.read',
+    ],
   },
   WAREHOUSE_MANAGER: { name: 'Warehouse Manager', description: 'Assigned warehouse', isStaff: true, permissions: ['warehouse.portal'] },
   DC_MANAGER: { name: 'DC Manager', description: 'Assigned distribution centre', isStaff: true, permissions: ['dc.portal'] },
   RETAIL_POINT_OPERATOR: { name: 'Retail Point Operator', description: 'Assigned branch', isStaff: true, permissions: ['retailpoint.portal'] },
-  VENDOR: { name: 'Vendor', description: 'Own products and orders', isStaff: false, permissions: ['vendor.portal', 'vendor.products.write'] },
+  VENDOR: { name: 'Vendor', description: 'Own products and orders', isStaff: false, permissions: ['vendor.portal', 'vendor.products.write', 'vendor.orders'] },
   DELIVERY_PARTNER: { name: 'Delivery Partner', description: 'Assigned shipments', isStaff: false, permissions: ['delivery.portal'] },
   CUSTOMER: { name: 'Customer', description: 'Own profile and orders', isStaff: false, permissions: ['account.self'] },
 };

@@ -12,4 +12,10 @@ export const TEST_ENV: Record<string, string> = {
   MAIL_DRIVER: 'console',
   DEV_OUTBOX: 'true',
   LOG_LEVEL: 'silent',
+  PAYFAST_MODE: 'mock',
+  PAYFAST_MERCHANT_ID: 'test-merchant-id',
+  PAYFAST_MERCHANT_KEY: 'test-merchant-key',
+  PAYFAST_PASSPHRASE: 'test-passphrase-only',
+  PAYFAST_SIMULATOR: 'true',
+  API_PUBLIC_URL: 'http://localhost:4000',
 };

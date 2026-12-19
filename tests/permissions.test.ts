@@ -4,7 +4,9 @@ import { ACCOUNTS, P, api, bearer, login } from './helpers';
 import { prisma } from '../src/lib/prisma';
 
 /** Endpoints any signed-in user may call because they only touch the caller's own session. */
-const SELF_ONLY = ['POST /auth/logout', 'GET /auth/me', 'POST /auth/otp/send', 'POST /auth/otp/verify', 'POST /auth/password/change'];
+const SELF_ONLY = ['POST /auth/logout', 'GET /auth/me', 'POST /auth/otp/send', 'POST /auth/otp/verify', 'POST /auth/password/change',
+  // Each user's own in-app notifications (any role).
+  'GET /notifications', 'POST /notifications/:id/read', 'POST /notifications/read-all'];
 
 describe('roles and permissions', () => {
   const tokens: Record<string, string> = {};

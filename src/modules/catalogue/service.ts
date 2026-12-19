@@ -5,6 +5,17 @@ import { pageOf } from '../../lib/http';
 import { getSettings } from '../../services/settings';
 import { CategoryTree } from './category-tree';
 import { categoryView, productCard, productDetail, productInclude, type CollectionRules } from './serializers';
+import { withPromotions } from '../commerce/promotions-service';
+
+/**
+ * The database sorts by the normal price; a live promotion can lower the shown price, so the page
+ * is re-sorted by the shown price. (Across pages a promoted item keeps its normal-price position.)
+ */
+function sortByShownPrice<T extends { price: number }>(items: T[], sort?: string) {
+  if (sort !== 'price-asc' && sort !== 'price-desc') return items;
+  const dir = sort === 'price-asc' ? 1 : -1;
+  return [...items].sort((a, b) => (a.price - b.price) * dir);
+}
 
 /** The only rule for what customers may see: published product, approved vendor, visible category. */
 export const PUBLIC_PRODUCT_WHERE: Prisma.ProductWhereInput = {
@@ -94,7 +105,7 @@ export async function searchProducts(query: ProductQuery) {
   const brandIds = brandRows.map((b) => b.brandId).filter((x): x is string => Boolean(x));
   const brands = brandIds.length ? await prisma.brand.findMany({ where: { id: { in: brandIds } } }) : [];
   return {
-    ...pageOf(rows.map((p) => productCard(p, tree, r)), total, query.page, query.pageSize),
+    ...pageOf(sortByShownPrice(await withPromotions(rows.map((p) => productCard(p, tree, r))), query.sort), total, query.page, query.pageSize),
     facets: {
       brands: brands.map((b) => ({ id: b.slug, name: b.name, count: brandRows.find((x) => x.brandId === b.id)?._count ?? 0 })).sort((a, b) => b.count - a.count),
       priceRange: priceAgg._min?.effectivePrice != null ? { min: Number(priceAgg._min.effectivePrice), max: Number(priceAgg._max?.effectivePrice) } : null,
@@ -119,11 +130,12 @@ export async function getPublicProduct(slugOrId: string) {
     take: 4,
   });
   const v = p.vendor as typeof p.vendor & { tagline: string | null; createdAt: Date; logoUrl: string | null };
+  const [withPromo] = await withPromotions([productDetail(p, tree, r)]);
   return {
-    ...productDetail(p, tree, r),
+    ...withPromo,
     vendor: { id: v.slug, name: v.businessName, city: v.city, province: v.province, vatRegistered: v.vatRegistered, tagline: v.tagline, joined: v.createdAt.toISOString().slice(0, 10), logo: v.logoUrl },
     category: { id: root.slug, name: root.name },
-    related: related.map((x) => productCard(x, tree, r)),
+    related: await withPromotions(related.map((x) => productCard(x, tree, r))),
   };
 }
 
