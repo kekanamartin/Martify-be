@@ -1,0 +1,259 @@
+import { z } from 'zod';
+import { perm, secureRouter } from '../../lib/router';
+import { asyncHandler } from '../../lib/http';
+import { validate } from '../../middleware/validate';
+import { authLimiter } from '../../middleware/rate-limit';
+import { documentUpload, imageUpload } from '../../middleware/upload';
+import { prisma } from '../../lib/prisma';
+import { notFound, unprocessable } from '../../lib/errors';
+import { normaliseMobile } from '../auth/service';
+import { storage } from '../../services/storage';
+import { getSettings } from '../../services/settings';
+import { createSession } from '../auth/service';
+import { userView } from '../auth/user-view';
+import { shippingView, vendorProfileView } from './serializers';
+import * as s from './schemas';
+import * as svc from './service';
+
+// ───────────────────────────── public: apply to sell
+export const applications = secureRouter('/vendor-applications');
+
+/**
+ * Multi-step vendor registration, submitted at the end as one multipart request:
+ * field "data" holds the JSON form; files are named by document type (id, address, bank, cipc, vat, bbbee).
+ */
+applications.post(
+  '',
+  'public',
+  authLimiter,
+  documentUpload.fields(s.DOC_TYPES.map((name) => ({ name, maxCount: 1 }))),
+  asyncHandler(async (req, res) => {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(String(req.body?.data ?? '{}'));
+    } catch {
+      throw unprocessable('The application form could not be read.');
+    }
+    const parsed = s.applicationSchema.safeParse(raw);
+    if (!parsed.success) {
+      const fields: Record<string, string> = {};
+      for (const i of parsed.error.issues) fields[i.path.join('.')] ??= i.message;
+      throw unprocessable('Please check the highlighted fields.', { fields });
+    }
+    const files = Object.fromEntries(Object.entries((req.files ?? {}) as Record<string, Express.Multer.File[]>).map(([k, v]) => [k, v[0]]));
+    const { vendor, userId } = await svc.submitApplication(parsed.data, files, req);
+    const session = req.user ? null : await createSession(userId, req);
+    res.status(201).json({
+      applicationId: vendor.applicationRef,
+      submittedAt: vendor.submittedAt,
+      storeName: vendor.businessName,
+      legalName: vendor.registeredName,
+      status: 'Pending review',
+      ...(session ?? {}),
+      user: await userView(userId),
+    });
+  }),
+);
+
+// ───────────────────────────── vendor portal (own business only)
+const r = secureRouter('/vendor');
+const portal = perm('vendor.portal');
+const write = perm('vendor.products.write');
+
+/** Checked before the body is validated, so a pending vendor gets a clear "not approved yet" answer. */
+const approvedOnly = asyncHandler(async (req, _res, next) => {
+  await svc.approvedVendor(req);
+  next();
+});
+
+r.get('/me', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  res.json(vendorProfileView(await svc.getVendorProfile(v.id)));
+}));
+
+r.put('/profile', portal, validate(s.profileSchema), asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const b = req.body as z.infer<typeof s.profileSchema>;
+  const cat = b.category ? await prisma.category.findUnique({ where: { slug: b.category } }) : null;
+  await prisma.vendor.update({
+    where: { id: v.id },
+    data: {
+      businessName: b.storeName,
+      registeredName: b.legalName,
+      entityType: b.entityType,
+      registrationNumber: b.registrationNo || null,
+      ownerName: b.ownerName,
+      contactPerson: b.contactName,
+      email: b.email,
+      mobile: normaliseMobile(b.phone)!,
+      addressLine1: b.addressLine1,
+      addressLine2: b.addressLine2 || null,
+      suburb: b.suburb || null,
+      city: b.city,
+      province: b.province,
+      postalCode: b.postalCode,
+      vatRegistered: b.vatRegistered,
+      vatNumber: b.vatRegistered ? b.vatNo : null,
+      mainCategoryId: cat?.id ?? null,
+      tagline: b.tagline ?? v.tagline,
+      about: b.about ?? v.about,
+    },
+  });
+  res.json(vendorProfileView(await svc.getVendorProfile(v.id)));
+}));
+
+r.put('/bank', portal, validate(s.bankSchema), asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  await svc.updateBank(v, req.body, req);
+  res.json({ profile: vendorProfileView(await svc.getVendorProfile(v.id)), bankChanged: true });
+}));
+
+r.post('/documents', portal, documentUpload.single('file'), validate(z.object({ type: z.enum(s.DOC_TYPES) })), asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  if (!req.file) throw unprocessable('Choose a file.');
+  await svc.storeDocument(v.id, req.body.type, req.file);
+  res.status(201).json(vendorProfileView(await svc.getVendorProfile(v.id)));
+}));
+
+r.get('/documents/:id/file', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const doc = await prisma.vendorDocument.findFirst({ where: { id: String(req.params.id), vendorId: v.id } });
+  if (!doc) throw notFound('Document');
+  res.type(doc.mimeType).setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.originalName)}"`);
+  res.send(await storage.get(doc.storageKey));
+}));
+
+r.get('/dashboard', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const products = await svc.listVendorProducts(v.id);
+  const live = products.filter((p) => p.status === 'Published');
+  res.json({
+    profile: { storeName: v.businessName, status: v.status, rating: 0, reviewCount: 0 },
+    products: {
+      total: products.length,
+      published: live.length,
+      pending: products.filter((p) => p.status === 'Pending review').length,
+      drafts: products.filter((p) => p.status === 'Draft').length,
+      rejected: products.filter((p) => p.status === 'Rejected').length,
+    },
+    lowStock: live.filter((p) => p.lowStock),
+    // Orders, sales and wallet figures arrive with Modules 2 and 4.
+    gross30: 0,
+    orders30: 0,
+    toProcess: [],
+    available: 0,
+    pending: 0,
+    dailySales: [],
+    unansweredReviews: 0,
+    returnsToReview: 0,
+  });
+}));
+
+r.get('/products', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  res.json({ items: await svc.listVendorProducts(v.id) });
+}));
+
+r.get('/products/:id', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  res.json(await svc.viewProduct(await svc.findOwnProduct(v.id, String(req.params.id))));
+}));
+
+r.post('/products', write, approvedOnly, validate(s.productSchema), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  res.status(201).json(await svc.viewProduct(await svc.saveProduct(v, req.body)));
+}));
+
+r.put('/products/:id', write, approvedOnly, validate(s.productSchema), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  res.json(await svc.viewProduct(await svc.saveProduct(v, req.body, String(req.params.id))));
+}));
+
+r.patch('/products/:id/stock', write, validate(s.stockSchema), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  res.json(await svc.viewProduct(await svc.adjustStock(v, String(req.params.id), req.body.delta)));
+}));
+
+const settingsSchema = z.object({
+  fulfilment: z.enum(['vendor', 'warehouse']).optional(),
+  lowStockAt: z.coerce.number().int().min(0).max(100000).optional(),
+});
+
+r.patch('/products/:id/settings', write, validate(settingsSchema), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  const p = await svc.findOwnProduct(v.id, String(req.params.id));
+  const b = req.body as z.infer<typeof settingsSchema>;
+  await prisma.product.update({
+    where: { id: p.id },
+    data: {
+      ...(b.fulfilment ? { fulfilment: b.fulfilment === 'warehouse' ? ('WAREHOUSE' as const) : ('VENDOR' as const) } : {}),
+      ...(b.lowStockAt != null ? { lowStockAt: b.lowStockAt } : {}),
+    },
+  });
+  res.json(await svc.viewProduct(await svc.findOwnProduct(v.id, p.id)));
+}));
+
+r.delete('/products/:id', write, asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  const p = await svc.findOwnProduct(v.id, String(req.params.id));
+  await prisma.product.update({ where: { id: p.id }, data: { status: 'ARCHIVED' } });
+  res.status(204).end();
+}));
+
+/** Product photo upload. Returns public URLs to include in the product's images. */
+r.post('/uploads/images', write, imageUpload.array('files', 8), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  const files = (req.files ?? []) as Express.Multer.File[];
+  if (!files.length) throw unprocessable('Choose at least one photo.');
+  const stored = await Promise.all(files.map((f) => storage.put('public', `product-images/${v.id}`, f.originalname, f.buffer, f.mimetype)));
+  res.status(201).json({ items: stored.map((x) => ({ url: x.url, key: x.key, size: x.size })) });
+}));
+
+r.get('/inventory', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const items = (await svc.listVendorProducts(v.id)).filter((p) => p.status !== 'Draft');
+  res.json({ items });
+}));
+
+r.get('/shipping-preferences', portal, asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const pref = await prisma.vendorShippingPreference.upsert({ where: { vendorId: v.id }, update: {}, create: { vendorId: v.id } });
+  res.json(shippingView(pref));
+}));
+
+r.put('/shipping-preferences', portal, validate(s.shippingSchema), asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  const b = req.body as z.infer<typeof s.shippingSchema>;
+  const data = {
+    ...(b.defaultFulfilment ? { defaultFulfilment: b.defaultFulfilment === 'warehouse' ? ('WAREHOUSE' as const) : ('VENDOR' as const) } : {}),
+    homeDeliveryEnabled: b.homeDeliveryEnabled,
+    retailPointEnabled: b.retailPointEnabled,
+    handlingDays: b.handlingDays,
+    dispatchCutoff: b.dispatchCutoff,
+    collectionWindow: b.collectionWindow,
+    packagingNotes: b.packagingNotes || null,
+    closedDates: b.closedDates,
+  };
+  const pref = await prisma.vendorShippingPreference.upsert({ where: { vendorId: v.id }, update: data, create: { vendorId: v.id, ...data } });
+  res.json(shippingView(pref));
+}));
+
+/** Warehouses a vendor can send stock to (Module 3 builds the inbound flow). */
+r.get('/warehouses', portal, asyncHandler(async (_req, res) => {
+  const rows = await prisma.warehouse.findMany({ include: { province: true }, orderBy: { code: 'asc' } });
+  res.json({ items: rows.map((w) => ({ id: w.code, uuid: w.id, name: w.name, city: w.city, province: w.province.name, active: w.active })) });
+}));
+
+/** Rate card and fees a vendor sees when pricing a product (read from settings). */
+r.get('/rate-card', portal, asyncHandler(async (_req, res) => {
+  res.json(
+    await getSettings([
+      'commission.category_rates', 'commission.default_rate', 'warehouse.handling_fee_small', 'warehouse.handling_fee_medium',
+      'warehouse.handling_fee_large', 'warehouse.storage_free_days', 'warehouse.storage_fee_per_item_week', 'payout.minimum',
+      'payout.clearance_days', 'payout.frequency', 'retail_point.max_parcel_kg', 'returns.change_of_mind_days', 'returns.faulty_months',
+      'catalogue.product_approval_required',
+    ]),
+  );
+}));
+
+export default r;

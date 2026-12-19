@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.test
+.local-pg/
+.test-pg/
+storage/
+coverage/
+*.log
+
+.local-pg-old/

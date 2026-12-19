@@ -1,0 +1,83 @@
+/**
+ * Roles and permissions (specification Section O). This file is the single source of
+ * truth: the seed writes it to the roles / permissions / role_permissions tables, and
+ * every route declares the permission it needs (see src/lib/router.ts).
+ *
+ * The Super Admin can change which permissions a role has from Staff and Permissions;
+ * the database copy is what is enforced at runtime.
+ */
+
+export const ROLE_KEYS = [
+  'SUPER_ADMIN',
+  'MARKETPLACE_ADMIN',
+  'FINANCE_ADMIN',
+  'WAREHOUSE_MANAGER',
+  'DC_MANAGER',
+  'RETAIL_POINT_OPERATOR',
+  'VENDOR',
+  'DELIVERY_PARTNER',
+  'CUSTOMER',
+] as const;
+export type RoleKey = (typeof ROLE_KEYS)[number];
+
+export const PERMISSIONS = {
+  // Back office
+  'admin.dashboard': { module: 'Admin', description: 'Open the admin dashboard' },
+  'vendors.read': { module: 'Vendors', description: 'View vendor applications and profiles' },
+  'vendors.review': { module: 'Vendors', description: 'Approve, reject or suspend vendors and review their documents' },
+  'vendors.documents.read': { module: 'Vendors', description: 'Download vendor documents' },
+  'vendors.bank.verify': { module: 'Vendors', description: 'Mark a vendor bank account as verified' },
+  'catalogue.manage': { module: 'Catalogue', description: 'Create and edit categories and brands' },
+  'products.read': { module: 'Catalogue', description: 'View every product, in any status' },
+  'products.moderate': { module: 'Catalogue', description: 'Approve, reject, feature or archive products' },
+  'customers.read': { module: 'Customers', description: 'View customer accounts' },
+  'customers.manage': { module: 'Customers', description: 'Suspend or reactivate customer accounts' },
+  'staff.read': { module: 'Staff', description: 'View staff accounts and roles' },
+  'staff.manage': { module: 'Staff', description: 'Invite staff, change roles and role permissions' },
+  'audit.read': { module: 'Governance', description: 'View the audit log' },
+  'settings.read': { module: 'Settings', description: 'View commercial settings' },
+  'settings.commercial.write': { module: 'Settings', description: 'Change commissions, fees, limits and payout rules' },
+  'website.manage': { module: 'Settings', description: 'Change banners and homepage content' },
+  'warehouses.read': { module: 'Logistics', description: 'View all warehouses, DCs and Retail Points' },
+  // Location staff (scoped to their assigned location)
+  'warehouse.portal': { module: 'Warehouse', description: 'Use the warehouse dashboard for the assigned warehouse' },
+  'dc.portal': { module: 'Distribution', description: 'Use the DC dashboard for the assigned distribution centre' },
+  'retailpoint.portal': { module: 'Retail Points', description: 'Use the Retail Point dashboard for the assigned branch' },
+  'delivery.portal': { module: 'Delivery', description: 'See shipments assigned to this delivery partner' },
+  // Vendors (scoped to their own business)
+  'vendor.portal': { module: 'Vendor', description: 'Use Vendor Central for the own business' },
+  'vendor.products.write': { module: 'Vendor', description: 'Add and edit own products and stock (approved vendors only)' },
+  // Customers (own account)
+  'account.self': { module: 'Account', description: 'Manage the own profile and addresses' },
+} as const;
+export type PermissionKey = keyof typeof PERMISSIONS;
+
+const ALL = Object.keys(PERMISSIONS) as PermissionKey[];
+
+export const ROLES: Record<RoleKey, { name: string; description: string; isStaff: boolean; permissions: PermissionKey[] }> = {
+  SUPER_ADMIN: { name: 'Super Admin', description: 'All modules', isStaff: true, permissions: ALL },
+  MARKETPLACE_ADMIN: {
+    name: 'Marketplace Admin',
+    description: 'Products, vendors, orders',
+    isStaff: true,
+    permissions: [
+      'admin.dashboard', 'vendors.read', 'vendors.review', 'vendors.documents.read', 'catalogue.manage', 'products.read',
+      'products.moderate', 'customers.read', 'customers.manage', 'website.manage', 'settings.read', 'warehouses.read',
+    ],
+  },
+  FINANCE_ADMIN: {
+    name: 'Finance Admin',
+    description: 'Payments, wallets, payouts',
+    isStaff: true,
+    permissions: ['admin.dashboard', 'vendors.read', 'vendors.documents.read', 'vendors.bank.verify', 'settings.read', 'settings.commercial.write'],
+  },
+  WAREHOUSE_MANAGER: { name: 'Warehouse Manager', description: 'Assigned warehouse', isStaff: true, permissions: ['warehouse.portal'] },
+  DC_MANAGER: { name: 'DC Manager', description: 'Assigned distribution centre', isStaff: true, permissions: ['dc.portal'] },
+  RETAIL_POINT_OPERATOR: { name: 'Retail Point Operator', description: 'Assigned branch', isStaff: true, permissions: ['retailpoint.portal'] },
+  VENDOR: { name: 'Vendor', description: 'Own products and orders', isStaff: false, permissions: ['vendor.portal', 'vendor.products.write'] },
+  DELIVERY_PARTNER: { name: 'Delivery Partner', description: 'Assigned shipments', isStaff: false, permissions: ['delivery.portal'] },
+  CUSTOMER: { name: 'Customer', description: 'Own profile and orders', isStaff: false, permissions: ['account.self'] },
+};
+
+/** Roles whose accounts always sign in with a second factor. */
+export const STAFF_ROLES = ROLE_KEYS.filter((r) => ROLES[r].isStaff);

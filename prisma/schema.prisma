@@ -1,0 +1,720 @@
+// Martify database schema (Module 1: foundation, users and catalogue).
+//
+// Table names follow the specification's database section (Section N) in snake_case.
+// Module 1 creates identity and access, marketplace (catalogue + vendors), the
+// inventory/warehouse base and the minimal location tables needed to scope staff
+// roles (distribution centres, Retail Points). Orders, payments, wallets, returns
+// and logistics tables are added by Modules 2 to 4 in their own migrations.
+//
+// Money is stored as Decimal(12,2) in ZAR. Every commercial rule lives in `settings`.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────── identity and access
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+model User {
+  id                 String     @id @default(uuid()) @db.Uuid
+  email              String     @unique
+  mobile             String?    @unique
+  passwordHash       String     @map("password_hash")
+  firstName          String     @map("first_name")
+  lastName           String     @map("last_name")
+  status             UserStatus @default(ACTIVE)
+  emailVerifiedAt    DateTime?  @map("email_verified_at")
+  mobileVerifiedAt   DateTime?  @map("mobile_verified_at")
+  /// Staff and privileged roles always need a second factor; others may opt in.
+  twoFactorEnabled   Boolean    @default(false) @map("two_factor_enabled")
+  termsAcceptedAt    DateTime?  @map("terms_accepted_at")
+  marketingConsent   Boolean    @default(false) @map("marketing_consent")
+  /// Set on every successful sign-in (registration alone does not count as use).
+  lastLoginAt        DateTime?  @map("last_login_at")
+  /// Forces a password change at next sign-in (staff invited with a temporary password).
+  mustChangePassword Boolean    @default(false) @map("must_change_password")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  roles            UserRole[]
+  sessions         UserSession[]
+  otpCodes         OtpCode[]
+  auditLogs        AuditLog[]         @relation("AuditActor")
+  customer         Customer?
+  vendorsOwned     Vendor[]           @relation("VendorOwner")
+  warehouseStaff   WarehouseStaff[]
+  dcStaff          DcStaff[]
+  retailPointStaff RetailPointStaff[]
+  deliveryPartner  DeliveryPartner?
+
+  @@index([createdAt])
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// Stable code used in code and tokens, e.g. SUPER_ADMIN.
+  key         String   @unique
+  name        String
+  description String?
+  /// Staff roles must sign in with a second factor.
+  isStaff     Boolean  @default(false) @map("is_staff")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  users       UserRole[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String @id @default(uuid()) @db.Uuid
+  key         String @unique
+  module      String
+  description String
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model UserRole {
+  userId    String   @map("user_id") @db.Uuid
+  roleId    String   @map("role_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model RolePermission {
+  roleId       String @map("role_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  userAgent  String?   @map("user_agent")
+  ip         String?
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("user_sessions")
+}
+
+enum OtpPurpose {
+  EMAIL_VERIFY
+  MOBILE_VERIFY
+  PASSWORD_RESET
+  LOGIN_2FA
+}
+
+/// One-time codes. Only a hash of the code is stored.
+model OtpCode {
+  id         String     @id @default(uuid()) @db.Uuid
+  userId     String     @map("user_id") @db.Uuid
+  purpose    OtpPurpose
+  channel    String
+  codeHash   String     @map("code_hash")
+  attempts   Int        @default(0)
+  expiresAt  DateTime   @map("expires_at")
+  consumedAt DateTime?  @map("consumed_at")
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@map("otp_codes")
+}
+
+/// Every administrative action: who, what, when, before and after.
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  actorEmail String?  @map("actor_email")
+  actorRoles String[] @map("actor_roles")
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id")
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@map("audit_logs")
+}
+
+// ─────────────────────────────────────────────────────────── commercial settings
+
+/// Commercial rules and website content. Edited from the admin dashboard; never hard-coded.
+model Setting {
+  key         String   @id
+  group       String
+  label       String
+  description String?
+  /// number | percent | money | boolean | json | text
+  type        String
+  value       Json
+  /// Exposed on GET /settings/public (only safe, customer-facing values).
+  isPublic    Boolean  @default(false) @map("is_public")
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@index([group])
+  @@map("settings")
+}
+
+// ─────────────────────────────────────────────────────────── marketplace
+
+model Customer {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addresses CustomerAddress[]
+
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id         String   @id @default(uuid()) @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  label      String
+  recipient  String
+  phone      String
+  line1      String
+  line2      String?
+  suburb     String?
+  city       String
+  province   String
+  postalCode String   @map("postal_code")
+  isDefault  Boolean  @default(false) @map("is_default")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_addresses")
+}
+
+model NewsletterSubscriber {
+  id               String    @id @default(uuid()) @db.Uuid
+  email            String    @unique
+  marketingConsent Boolean   @map("marketing_consent")
+  consentAt        DateTime  @map("consent_at")
+  source           String?
+  unsubscribedAt   DateTime? @map("unsubscribed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  @@map("newsletter_subscribers")
+}
+
+model ContactMessage {
+  id        String   @id @default(uuid()) @db.Uuid
+  reference String   @unique
+  name      String
+  email     String
+  topic     String?
+  orderId   String?  @map("order_id")
+  message   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("contact_messages")
+}
+
+enum VendorStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum FulfilmentMethod {
+  VENDOR
+  WAREHOUSE
+}
+
+model Vendor {
+  id                 String       @id @default(uuid()) @db.Uuid
+  /// Public application reference, e.g. VND-2026-00012.
+  applicationRef     String       @unique @map("application_ref")
+  slug               String       @unique
+  /// Trading name shown to customers.
+  businessName       String       @map("business_name")
+  registeredName     String       @map("registered_name")
+  entityType         String       @default("company") @map("entity_type")
+  registrationNumber String?      @map("registration_number")
+  ownerName          String       @map("owner_name")
+  contactPerson      String       @map("contact_person")
+  email              String
+  mobile             String
+  addressLine1       String       @map("address_line1")
+  addressLine2       String?      @map("address_line2")
+  suburb             String?
+  city               String
+  province           String
+  postalCode         String       @map("postal_code")
+  vatRegistered      Boolean      @default(false) @map("vat_registered")
+  vatNumber          String?      @map("vat_number")
+  mainCategoryId     String?      @map("main_category_id") @db.Uuid
+  status             VendorStatus @default(PENDING)
+  statusReason       String?      @map("status_reason")
+  submittedAt        DateTime     @default(now()) @map("submitted_at")
+  reviewedAt         DateTime?    @map("reviewed_at")
+  reviewedById       String?      @map("reviewed_by_id") @db.Uuid
+  tagline            String?
+  about              String?
+  logoUrl            String?      @map("logo_url")
+  coverUrl           String?      @map("cover_url")
+  featured           Boolean      @default(false)
+  ownerUserId        String       @map("owner_user_id") @db.Uuid
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+
+  owner        User                      @relation("VendorOwner", fields: [ownerUserId], references: [id])
+  mainCategory Category?                 @relation(fields: [mainCategoryId], references: [id], onDelete: SetNull)
+  bankAccount  VendorBankAccount?
+  documents    VendorDocument[]
+  shipping     VendorShippingPreference?
+  products     Product[]
+  brands       Brand[]
+
+  @@index([status])
+  @@map("vendors")
+}
+
+model VendorBankAccount {
+  id                     String    @id @default(uuid()) @db.Uuid
+  vendorId               String    @unique @map("vendor_id") @db.Uuid
+  bankName               String    @map("bank_name")
+  accountHolder          String    @map("account_holder")
+  accountType            String    @map("account_type")
+  /// AES-256-GCM encrypted account number (key from DATA_ENCRYPTION_KEY).
+  accountNumberEncrypted String    @map("account_number_encrypted")
+  accountLast4           String    @map("account_last4")
+  branchCode             String    @map("branch_code")
+  /// Payouts (Module 4) only go to a verified account. Any bank change clears it.
+  verified               Boolean   @default(false)
+  verifiedAt             DateTime? @map("verified_at")
+  verifiedById           String?   @map("verified_by_id") @db.Uuid
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@map("vendor_bank_accounts")
+}
+
+enum DocumentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model VendorDocument {
+  id           String         @id @default(uuid()) @db.Uuid
+  vendorId     String         @map("vendor_id") @db.Uuid
+  /// id | address | bank | cipc | vat | bbbee
+  type         String
+  storageKey   String         @map("storage_key")
+  originalName String         @map("original_name")
+  mimeType     String         @map("mime_type")
+  sizeBytes    Int            @map("size_bytes")
+  status       DocumentStatus @default(PENDING)
+  note         String?
+  uploadedAt   DateTime       @default(now()) @map("uploaded_at")
+  reviewedAt   DateTime?      @map("reviewed_at")
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@index([vendorId])
+  @@map("vendor_documents")
+}
+
+model VendorShippingPreference {
+  id                  String           @id @default(uuid()) @db.Uuid
+  vendorId            String           @unique @map("vendor_id") @db.Uuid
+  defaultFulfilment   FulfilmentMethod @default(VENDOR) @map("default_fulfilment")
+  homeDeliveryEnabled Boolean          @default(true) @map("home_delivery_enabled")
+  retailPointEnabled  Boolean          @default(true) @map("retail_point_enabled")
+  handlingDays        Int              @default(1) @map("handling_days")
+  dispatchCutoff      String           @default("14:00") @map("dispatch_cutoff")
+  collectionWindow    String           @default("09:00–16:00") @map("collection_window")
+  packagingNotes      String?          @map("packaging_notes")
+  closedDates         String[]         @default([]) @map("closed_dates")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  @@map("vendor_shipping_preferences")
+}
+
+model Category {
+  id        String   @id @default(uuid()) @db.Uuid
+  parentId  String?  @map("parent_id") @db.Uuid
+  name      String
+  slug      String   @unique
+  tagline   String?
+  imageUrl  String?  @map("image_url")
+  icon      String?
+  sortOrder Int      @default(0) @map("sort_order")
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  parent         Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children       Category[]        @relation("CategoryTree")
+  products       Product[]
+  extraProducts  ProductCategory[]
+  vendorsMainCat Vendor[]
+
+  @@index([parentId])
+  @@map("categories")
+}
+
+enum BrandStatus {
+  APPROVED
+  PENDING
+  REJECTED
+}
+
+model Brand {
+  id        String      @id @default(uuid()) @db.Uuid
+  name      String      @unique
+  slug      String      @unique
+  logoUrl   String?     @map("logo_url")
+  status    BrandStatus @default(APPROVED)
+  /// Set when a vendor registered the brand (brand owner); null for Martify-managed brands.
+  vendorId  String?     @map("vendor_id") @db.Uuid
+  createdAt DateTime    @default(now()) @map("created_at")
+
+  vendor   Vendor?   @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  products Product[]
+
+  @@map("brands")
+}
+
+enum ProductStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  REJECTED
+  ARCHIVED
+}
+
+enum SizeBand {
+  SMALL
+  MEDIUM
+  LARGE
+}
+
+model Product {
+  id             String           @id @default(uuid()) @db.Uuid
+  slug           String           @unique
+  vendorId       String           @map("vendor_id") @db.Uuid
+  /// Most specific category (a subcategory when one exists).
+  categoryId     String           @map("category_id") @db.Uuid
+  brandId        String?          @map("brand_id") @db.Uuid
+  name           String
+  description    String
+  highlights     String[]         @default([])
+  specs          Json             @default("[]")
+  sku            String
+  barcode        String?
+  /// Prices are VAT-inclusive. VAT is only charged by VAT-registered vendors.
+  vatApplicable  Boolean          @default(true) @map("vat_applicable")
+  price          Decimal          @db.Decimal(12, 2)
+  discountPrice  Decimal?         @map("discount_price") @db.Decimal(12, 2)
+  /// What the customer pays: discount_price when set, otherwise price. Kept in step by the API (used for sorting and price filters).
+  effectivePrice Decimal          @map("effective_price") @db.Decimal(12, 2)
+  /// Units held at the vendor's own premises (warehouse stock lives in `inventory`).
+  stockQuantity  Int              @default(0) @map("stock_quantity")
+  lowStockAt     Int              @default(5) @map("low_stock_at")
+  weightKg       Decimal          @map("weight_kg") @db.Decimal(8, 3)
+  lengthCm       Decimal?         @map("length_cm") @db.Decimal(8, 1)
+  widthCm        Decimal?         @map("width_cm") @db.Decimal(8, 1)
+  heightCm       Decimal?         @map("height_cm") @db.Decimal(8, 1)
+  sizeBand       SizeBand         @default(SMALL) @map("size_band")
+  fulfilment     FulfilmentMethod @default(VENDOR)
+  status         ProductStatus    @default(DRAFT)
+  statusReason   String?          @map("status_reason")
+  returnEligible Boolean          @default(true) @map("return_eligible")
+  featured       Boolean          @default(false)
+  soldCount      Int              @default(0) @map("sold_count")
+  ratingAvg      Decimal          @default(0) @map("rating_avg") @db.Decimal(3, 2)
+  reviewCount    Int              @default(0) @map("review_count")
+  publishedAt    DateTime?        @map("published_at")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
+
+  vendor          Vendor            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  category        Category          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand           Brand?            @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  variants        ProductVariant[]
+  images          ProductImage[]
+  extraCategories ProductCategory[]
+  inventory       Inventory[]
+
+  @@unique([vendorId, sku])
+  @@index([status])
+  @@index([categoryId])
+  @@index([createdAt])
+  @@index([effectivePrice])
+  @@map("products")
+}
+
+/// Extra categories a product is listed under (its main category is products.category_id).
+model ProductCategory {
+  productId  String @map("product_id") @db.Uuid
+  categoryId String @map("category_id") @db.Uuid
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@map("product_categories")
+}
+
+model ProductVariant {
+  id            String   @id @default(uuid()) @db.Uuid
+  productId     String   @map("product_id") @db.Uuid
+  /// e.g. {"Colour": "Navy", "Size": "M"}
+  options       Json
+  sku           String
+  barcode       String?
+  price         Decimal? @db.Decimal(12, 2)
+  stockQuantity Int      @default(0) @map("stock_quantity")
+  active        Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  product   Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory Inventory[]
+
+  @@unique([productId, sku])
+  @@map("product_variants")
+}
+
+model ProductImage {
+  id         String   @id @default(uuid()) @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  url        String
+  storageKey String?  @map("storage_key")
+  alt        String?
+  sortOrder  Int      @default(0) @map("sort_order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@map("product_images")
+}
+
+// ─────────────────────────────────────────────────────────── inventory and locations
+
+model Province {
+  id   String @id @default(uuid()) @db.Uuid
+  code String @unique
+  name String @unique
+
+  warehouses          Warehouse[]
+  distributionCentres DistributionCentre[]
+  retailPoints        RetailPoint[]
+
+  @@map("provinces")
+}
+
+model Warehouse {
+  id         String   @id @default(uuid()) @db.Uuid
+  /// Unique warehouse ID shown on labels and reports, e.g. WH-GP-01.
+  code       String   @unique
+  name       String
+  provinceId String   @map("province_id") @db.Uuid
+  city       String
+  address    String?
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  province         Province             @relation(fields: [provinceId], references: [id])
+  staff            WarehouseStaff[]
+  storageLocations StorageLocation[]
+  inventory        Inventory[]
+  movements        InventoryMovement[]
+  dcs              DistributionCentre[]
+
+  @@map("warehouses")
+}
+
+model WarehouseStaff {
+  warehouseId String   @map("warehouse_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  position    String   @default("Manager")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([warehouseId, userId])
+  @@map("warehouse_staff")
+}
+
+model StorageLocation {
+  id          String  @id @default(uuid()) @db.Uuid
+  warehouseId String  @map("warehouse_id") @db.Uuid
+  /// Aisle-rack-shelf code, e.g. A-01-03.
+  code        String
+  description String?
+  active      Boolean @default(true)
+
+  warehouse Warehouse   @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  inventory Inventory[]
+
+  @@unique([warehouseId, code])
+  @@map("storage_locations")
+}
+
+/// Stock held in a Martify warehouse, per product (and variant) and storage location.
+model Inventory {
+  id                String   @id @default(uuid()) @db.Uuid
+  warehouseId       String   @map("warehouse_id") @db.Uuid
+  productId         String   @map("product_id") @db.Uuid
+  variantId         String?  @map("variant_id") @db.Uuid
+  storageLocationId String?  @map("storage_location_id") @db.Uuid
+  quantityOnHand    Int      @default(0) @map("quantity_on_hand")
+  quantityReserved  Int      @default(0) @map("quantity_reserved")
+  quantityDamaged   Int      @default(0) @map("quantity_damaged")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  warehouse       Warehouse        @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  product         Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant         ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  storageLocation StorageLocation? @relation(fields: [storageLocationId], references: [id], onDelete: SetNull)
+
+  @@unique([warehouseId, productId, variantId, storageLocationId])
+  @@index([productId])
+  @@map("inventory")
+}
+
+/// Append-only stock movement log (receipts, transfers, picks, adjustments; written from Module 3).
+model InventoryMovement {
+  id          String   @id @default(uuid()) @db.Uuid
+  warehouseId String   @map("warehouse_id") @db.Uuid
+  productId   String   @map("product_id") @db.Uuid
+  variantId   String?  @map("variant_id") @db.Uuid
+  quantity    Int
+  /// receipt | transfer_out | transfer_in | pick | adjustment | return | damage
+  type        String
+  reference   String?
+  note        String?
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+
+  @@index([warehouseId, productId])
+  @@map("inventory_movements")
+}
+
+/// Base record so DC Manager accounts can be scoped now; DC operations arrive in Module 3.
+model DistributionCentre {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  provinceId  String   @map("province_id") @db.Uuid
+  warehouseId String?  @map("warehouse_id") @db.Uuid
+  city        String
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  province  Province   @relation(fields: [provinceId], references: [id])
+  warehouse Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  staff     DcStaff[]
+
+  @@map("distribution_centres")
+}
+
+model DcStaff {
+  dcId      String   @map("dc_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  position  String   @default("Manager")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  dc   DistributionCentre @relation(fields: [dcId], references: [id], onDelete: Cascade)
+  user User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([dcId, userId])
+  @@map("dc_staff")
+}
+
+/// Base record so Retail Point Operator accounts can be scoped now; parcel handling arrives in Module 3.
+model RetailPoint {
+  id         String   @id @default(uuid()) @db.Uuid
+  code       String   @unique
+  name       String
+  provinceId String   @map("province_id") @db.Uuid
+  address    String
+  city       String
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  province Province           @relation(fields: [provinceId], references: [id])
+  staff    RetailPointStaff[]
+
+  @@map("retail_points")
+}
+
+model RetailPointStaff {
+  retailPointId String   @map("retail_point_id") @db.Uuid
+  userId        String   @map("user_id") @db.Uuid
+  position      String   @default("Operator")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  retailPoint RetailPoint @relation(fields: [retailPointId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([retailPointId, userId])
+  @@map("retail_point_staff")
+}
+
+/// Base record for Delivery Partner accounts; assigned shipments arrive in Module 3.
+model DeliveryPartner {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String   @unique @map("user_id") @db.Uuid
+  companyName String?  @map("company_name")
+  vehicle     String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("delivery_partners")
+}
