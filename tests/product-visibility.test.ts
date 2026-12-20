@@ -34,7 +34,7 @@ describe('product visibility, search, filter and sort', () => {
 
   it('filters by category (including subcategories), brand, price and sale', async () => {
     const home = await api().get(`${P}/products?category=home-and-kitchen&pageSize=48`);
-    expect(home.body.total).toBe(6);
+    expect(home.body.total).toBe(7); // 6 from Ubuntu + Karoo's tea towels (Module 2 seed)
     const tableware = await api().get(`${P}/products?subcategory=tableware`);
     expect(tableware.body.total).toBe(2);
     const cheap = await api().get(`${P}/products?maxPrice=600&pageSize=48`);
@@ -51,7 +51,7 @@ describe('product visibility, search, filter and sort', () => {
     expect(prices).toEqual([...prices].sort((a: number, b: number) => a - b));
     const page1 = await api().get(`${P}/products?sort=newest&pageSize=5&page=1`);
     const page2 = await api().get(`${P}/products?sort=newest&pageSize=5&page=2`);
-    expect(page1.body.pages).toBe(3);
+    expect(page1.body.pages).toBe(5); // 21 live products (Module 2 seed added 6)
     expect(page1.body.items).toHaveLength(5);
     expect(page2.body.items[0].id).not.toBe(page1.body.items[0].id);
     expect((await api().get(`${P}/products?pageSize=500`)).status).toBe(422);
@@ -60,7 +60,7 @@ describe('product visibility, search, filter and sort', () => {
   it('switching a category off hides its products and the category', async () => {
     const admin = await login(ACCOUNTS.marketplace);
     const cat = await prisma.category.findUniqueOrThrow({ where: { slug: 'garden-and-outdoor' } });
-    expect((await api().get(`${P}/products?q=braai`)).body.total).toBe(1);
+    expect((await api().get(`${P}/products?q=braai`)).body.total).toBe(2); // braai tool set + potjie pot
     await api().patch(`${P}/admin/categories/${cat.id}`).set(bearer(admin)).send({ active: false }).expect(200);
     expect((await api().get(`${P}/products?q=braai`)).body.total).toBe(0);
     expect((await api().get(`${P}/categories`)).body.items.map((c: { id: string }) => c.id)).not.toContain('garden-and-outdoor');

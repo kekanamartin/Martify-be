@@ -7,6 +7,7 @@ import { prisma } from '../../lib/prisma';
 import { forbidden, unprocessable } from '../../lib/errors';
 import { audit } from '../../services/audit';
 import { adminRouter as r } from './router';
+import { weightBandsError } from '../commerce/pricing';
 
 /**
  * Commercial settings (commissions, fees, limits, payout rules, return windows,
@@ -29,6 +30,20 @@ function checkValue(type: string, key: string, value: unknown) {
   }
   if (type === 'boolean' && typeof value !== 'boolean') throw fail('Choose on or off.');
   if (type === 'text' && (typeof value !== 'string' || value.length > 500)) throw fail('Enter some text (500 characters at most).');
+  if (key === 'delivery.fee_mode' && value !== 'per_order' && value !== 'per_vendor') throw fail('Choose "per_order" or "per_vendor".');
+  if (key === 'warehouse.choice_mode' && value !== 'nearest' && value !== 'most_stock') throw fail('Choose "nearest" or "most_stock".');
+  if (key === 'retail_point.reminder_days') {
+    if (!Array.isArray(value) || value.length > 10 || value.some((d) => typeof d !== 'number' || !Number.isInteger(d) || d < 1 || d > 60)) throw fail('Enter whole days between 1 and 60, separated by commas.');
+  }
+  if (key === 'warehouse.adjustment_reasons') {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 20 || value.some((r) => typeof r !== 'string' || !r.trim() || r.length > 60)) throw fail('Enter between 1 and 20 reasons, each up to 60 characters.');
+    if (!value.includes('Other')) throw fail('Keep the reason "Other" in the list.');
+  }
+  if (key === 'delivery.weight_bands') {
+    const err = weightBandsError(value);
+    if (err) throw fail(err);
+  }
+  if (key === 'checkout.reservation_minutes' && (typeof value !== 'number' || value < 5 || value > 1440)) throw fail('Hold stock for between 5 and 1 440 minutes.');
   if (key === 'commission.category_rates') {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('Rates must be a list of category percentages.');
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {

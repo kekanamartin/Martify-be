@@ -14,6 +14,7 @@ import { userView } from '../auth/user-view';
 import { shippingView, vendorProfileView } from './serializers';
 import * as s from './schemas';
 import * as svc from './service';
+import { vendorSalesSummary } from '../commerce/reports';
 
 // ───────────────────────────── public: apply to sell
 export const applications = secureRouter('/vendor-applications');
@@ -127,8 +128,9 @@ r.get('/dashboard', portal, asyncHandler(async (req, res) => {
   const v = await svc.currentVendor(req);
   const products = await svc.listVendorProducts(v.id);
   const live = products.filter((p) => p.status === 'Published');
+  const sales = await vendorSalesSummary(v.id);
   res.json({
-    profile: { storeName: v.businessName, status: v.status, rating: 0, reviewCount: 0 },
+    profile: { storeName: v.businessName, status: v.status, rating: sales.rating, reviewCount: sales.reviewCount },
     products: {
       total: products.length,
       published: live.length,
@@ -137,13 +139,13 @@ r.get('/dashboard', portal, asyncHandler(async (req, res) => {
       rejected: products.filter((p) => p.status === 'Rejected').length,
     },
     lowStock: live.filter((p) => p.lowStock),
-    // Orders, sales and wallet figures arrive with Modules 2 and 4.
-    gross30: 0,
-    orders30: 0,
-    toProcess: [],
+    gross30: sales.gross30,
+    orders30: sales.orders30,
+    toProcess: sales.toProcess,
+    // Wallet figures (available and pending payouts) arrive with Module 4.
     available: 0,
     pending: 0,
-    dailySales: [],
+    dailySales: sales.dailySales,
     unansweredReviews: 0,
     returnsToReview: 0,
   });
@@ -238,10 +240,10 @@ r.put('/shipping-preferences', portal, validate(s.shippingSchema), asyncHandler(
   res.json(shippingView(pref));
 }));
 
-/** Warehouses a vendor can send stock to (Module 3 builds the inbound flow). */
+/** Warehouses a vendor can send stock to. `id` is the warehouse code, `uuid` is what inbound shipments use. */
 r.get('/warehouses', portal, asyncHandler(async (_req, res) => {
   const rows = await prisma.warehouse.findMany({ include: { province: true }, orderBy: { code: 'asc' } });
-  res.json({ items: rows.map((w) => ({ id: w.code, uuid: w.id, name: w.name, city: w.city, province: w.province.name, active: w.active })) });
+  res.json({ items: rows.map((w) => ({ id: w.code, uuid: w.id, code: w.code, name: w.name, city: w.city, province: w.province.name, address: w.address, active: w.active })) });
 }));
 
 /** Rate card and fees a vendor sees when pricing a product (read from settings). */
