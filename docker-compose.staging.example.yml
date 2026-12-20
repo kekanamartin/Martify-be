@@ -1,0 +1,35 @@
+# Staging / production layout for Martify. EXAMPLE ONLY: copy to the server, never deploy from a developer machine.
+# Real secrets live in /opt/martify/staging.env on the server (chmod 600), never in this file or in git.
+#
+#   docker compose -f docker-compose.staging.example.yml run --rm migrate     # 1. apply database migrations
+#   docker compose -f docker-compose.staging.example.yml up -d api worker web # 2. start
+#   curl -fsS https://YOUR-DOMAIN/api/v1/health                               # 3. check
+services:
+  api:
+    image: martify-api:staging
+    env_file: /opt/martify/staging.env
+    environment:
+      RUN_WORKER_IN_API: "false"
+    volumes: ["martify-storage:/app/storage"]
+    restart: unless-stopped
+    # The image has its own HEALTHCHECK (GET /api/v1/health, which also checks the database).
+  worker:
+    image: martify-api:staging
+    command: ["node", "dist/worker.js"]
+    env_file: /opt/martify/staging.env
+    volumes: ["martify-storage:/app/storage"]
+    restart: unless-stopped
+  migrate:
+    image: martify-api:staging
+    command: ["npx", "prisma", "migrate", "deploy"]
+    env_file: /opt/martify/staging.env
+    profiles: ["release"]
+  web:
+    image: martify-web:staging
+    environment:
+      API_UPSTREAM: "http://api:4000"
+    ports: ["127.0.0.1:8080:80"]   # the HTTPS reverse proxy forwards to this port
+    depends_on: [api]
+    restart: unless-stopped
+volumes:
+  martify-storage:

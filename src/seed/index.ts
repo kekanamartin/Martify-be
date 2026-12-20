@@ -1,13 +1,20 @@
+import { recalcProductRatings } from '../modules/commerce/marketing';
 import bcrypt from 'bcryptjs';
 import type { PrismaClient } from '@prisma/client';
 import { encrypt } from '../lib/crypto';
 import { PERMISSIONS, ROLES, ROLE_KEYS } from '../rbac/permissions';
 import { ensureSettings } from '../services/settings';
-import { CATEGORIES, PRODUCTS, PROVINCES, SEED_PASSWORD, USERS, VENDORS } from './data';
+import { ensureTemplates } from '../services/notifications';
+import { seedLogistics } from './logistics';
+import { seedCommissionRules } from './finance';
+import { CATEGORIES, COUPONS, CUSTOMER_ADDRESSES, PRODUCTS, PROMOTIONS, PROVINCES, RETAIL_POINTS, SEED_PASSWORD, USERS, VENDORS } from './data';
 
 /** Roles, permissions and settings: needed in every environment (production too). */
 export async function seedReference(prisma: PrismaClient) {
+  const known = new Set((await prisma.permission.findMany({ select: { key: true } })).map((p) => p.key));
+  const added = new Set<string>();
   for (const [key, p] of Object.entries(PERMISSIONS)) {
+    if (!known.has(key)) added.add(key);
     await prisma.permission.upsert({ where: { key }, update: { module: p.module, description: p.description }, create: { key, module: p.module, description: p.description } });
   }
   const perms = await prisma.permission.findMany();
@@ -17,14 +24,18 @@ export async function seedReference(prisma: PrismaClient) {
     // Only fill in permissions for a role that has none yet, so the Super Admin's edits survive a re-seed.
     // The Super Admin role always gets every permission.
     const existing = await prisma.rolePermission.count({ where: { roleId: role.id } });
-    if (existing === 0 || key === 'SUPER_ADMIN') {
+    // Permissions that did not exist before this seed (added by a new module) are granted to
+    // their default roles too, without touching anything the Super Admin changed.
+    const grant = existing === 0 || key === 'SUPER_ADMIN' ? def.permissions : def.permissions.filter((pk) => added.has(pk));
+    if (grant.length) {
       await prisma.rolePermission.createMany({
-        data: def.permissions.map((pk) => ({ roleId: role.id, permissionId: perms.find((p) => p.key === pk)!.id })),
+        data: grant.map((pk) => ({ roleId: role.id, permissionId: perms.find((p) => p.key === pk)!.id })),
         skipDuplicates: true,
       });
     }
   }
   await ensureSettings(prisma);
+  await ensureTemplates(prisma as never);
 
   for (const p of PROVINCES) {
     const province = await prisma.province.upsert({ where: { code: p.code }, update: { name: p.name }, create: { code: p.code, name: p.name } });
@@ -32,6 +43,13 @@ export async function seedReference(prisma: PrismaClient) {
       where: { code: `WH-${p.code}-01` },
       update: {},
       create: { code: `WH-${p.code}-01`, name: `${p.name} Warehouse`, provinceId: province.id, city: p.city, address: '[test location: address to be confirmed]' },
+    });
+    // One distribution centre per province, linked to that province's warehouse.
+    const wh = await prisma.warehouse.findUniqueOrThrow({ where: { code: `WH-${p.code}-01` } });
+    await prisma.distributionCentre.upsert({
+      where: { code: `DC-${p.code}-01` },
+      update: {},
+      create: { code: `DC-${p.code}-01`, name: `${p.name} Distribution Centre`, provinceId: province.id, warehouseId: wh.id, city: p.city },
     });
   }
 
@@ -45,6 +63,7 @@ export async function seedReference(prisma: PrismaClient) {
       await prisma.category.upsert({ where: { slug }, update: {}, create: { slug, name, parentId: parent.id, sortOrder: j } });
     }
   }
+  await seedCommissionRules(prisma);
 }
 
 /** Fake users, vendors and products for development, demos and tests. Never run in production. */
@@ -59,11 +78,17 @@ export async function seedDemo(prisma: PrismaClient) {
     update: {},
     create: { code: 'DC-GP-01', name: 'Johannesburg DC (test location)', provinceId: gp.id, warehouseId: gpWarehouse.id, city: 'Johannesburg' },
   });
-  const rp = await prisma.retailPoint.upsert({
-    where: { code: 'RP-GP-0001' },
-    update: {},
-    create: { code: 'RP-GP-0001', name: 'Rosebank Corner Store (test location)', provinceId: gp.id, city: 'Johannesburg', address: '[test location] Rosebank, Johannesburg' },
-  });
+  const kznWarehouse = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-KZN-01' } });
+  await prisma.storageLocation.upsert({ where: { warehouseId_code: { warehouseId: kznWarehouse.id, code: 'A-01-01' } }, update: {}, create: { warehouseId: kznWarehouse.id, code: 'A-01-01' } });
+  for (const p of RETAIL_POINTS) {
+    const province = await prisma.province.findUniqueOrThrow({ where: { code: p.province } });
+    const data = {
+      name: p.name, provinceId: province.id, city: p.city, suburb: p.suburb, address: p.address, postalCode: p.postalCode, phone: p.phone,
+      openingHours: p.openingHours, latitude: p.latitude, longitude: p.longitude, active: p.active ?? true,
+    };
+    await prisma.retailPoint.upsert({ where: { code: p.code }, update: data, create: { code: p.code, ...data } });
+  }
+  const rp = await prisma.retailPoint.findUniqueOrThrow({ where: { code: 'RP-GP-0001' } });
 
   const passwordHash = await bcrypt.hash(SEED_PASSWORD, 10);
   const ids: Record<string, string> = {};
@@ -91,6 +116,9 @@ export async function seedDemo(prisma: PrismaClient) {
       const c = await prisma.customer.upsert({ where: { userId: user.id }, update: {}, create: { userId: user.id } });
       if ((await prisma.customerAddress.count({ where: { customerId: c.id } })) === 0) {
         await prisma.customerAddress.create({ data: { customerId: c.id, label: 'Home', recipient: 'Claire Bennett', phone: '+27820000011', line1: '12 Test Street', suburb: 'Rosebank', city: 'Johannesburg', province: 'Gauteng', postalCode: '2196', isDefault: true } });
+      }
+      for (const a of CUSTOMER_ADDRESSES) {
+        if (!(await prisma.customerAddress.findFirst({ where: { customerId: c.id, label: a.label } }))) await prisma.customerAddress.create({ data: { customerId: c.id, ...a } });
       }
     }
   }
@@ -192,8 +220,6 @@ export async function seedDemo(prisma: PrismaClient) {
           returnEligible: p.returnable ?? true,
           featured: p.featured ?? false,
           soldCount: p.sold,
-          ratingAvg: p.rating,
-          reviewCount: p.reviews,
           publishedAt: p.status === 'PUBLISHED' ? createdAt : null,
           createdAt,
           images: { create: p.images.map((url, k) => ({ url, sortOrder: k, alt: p.name })) },
@@ -208,7 +234,49 @@ export async function seedDemo(prisma: PrismaClient) {
         const loc = await prisma.storageLocation.findFirstOrThrow({ where: { warehouseId: gpWarehouse.id, code: 'A-01-01' } });
         await prisma.inventory.create({ data: { warehouseId: gpWarehouse.id, productId: product.id, storageLocationId: loc.id, quantityOnHand: p.warehouseStock } });
       }
+      if (p.kznStock) {
+        const loc = await prisma.storageLocation.findFirstOrThrow({ where: { warehouseId: kznWarehouse.id, code: 'A-01-01' } });
+        await prisma.inventory.create({ data: { warehouseId: kznWarehouse.id, productId: product.id, storageLocationId: loc.id, quantityOnHand: p.kznStock } });
+      }
     }
   }
+  // Ratings and review counts only ever come from real published reviews. This also clears any made-up numbers from older seeds.
+  await recalcProductRatings(prisma);
+  await seedMarketing(prisma, superId);
+  await seedLogistics(prisma);
   return ids;
+}
+
+/** Sample coupons and promotions (Module 2). Re-running the seed keeps them and restarts ended promotions. */
+async function seedMarketing(prisma: PrismaClient, adminId: string) {
+  const now = Date.now();
+  const vendorId = async (slug?: string) => (slug ? (await prisma.vendor.findUniqueOrThrow({ where: { slug } })).id : null);
+  for (const c of COUPONS) {
+    if (await prisma.coupon.findUnique({ where: { code: c.code } })) continue;
+    await prisma.coupon.create({
+      data: {
+        code: c.code, description: c.description, type: c.type, value: c.value, maxDiscount: 'maxDiscount' in c ? c.maxDiscount : null, minSpend: c.minSpend,
+        startsAt: new Date(now + c.startDays * 86_400_000), endsAt: new Date(now + c.endDays * 86_400_000), usageLimit: c.usageLimit, perCustomerLimit: c.perCustomerLimit,
+        fundedBy: c.fundedBy, vendorSharePct: 'vendorSharePct' in c ? c.vendorSharePct : null, vendorId: await vendorId('vendor' in c ? c.vendor : undefined), createdById: adminId,
+      },
+    });
+  }
+  for (const p of PROMOTIONS) {
+    const startsAt = new Date(now + p.startHours * 3_600_000);
+    const endsAt = new Date(now + p.endHours * 3_600_000);
+    const existing = await prisma.promotion.findFirst({ where: { title: p.title } });
+    if (existing) {
+      if (existing.endsAt.getTime() < now) await prisma.promotion.update({ where: { id: existing.id }, data: { startsAt, endsAt, active: true } });
+      continue;
+    }
+    const vId = await vendorId('vendor' in p ? p.vendor : undefined);
+    const items = [];
+    for (const it of p.items) {
+      const product = await prisma.product.findUniqueOrThrow({ where: { slug: it.product } });
+      items.push({ productId: product.id, promoPrice: it.promoPrice, stockLimit: 'stockLimit' in it ? it.stockLimit : null });
+    }
+    await prisma.promotion.create({
+      data: { type: p.type, title: p.title, startsAt, endsAt, vendorId: vId, fundedBy: vId ? 'VENDOR' : ('fundedBy' in p ? p.fundedBy : 'MARTIFY'), createdById: adminId, items: { create: items } },
+    });
+  }
 }

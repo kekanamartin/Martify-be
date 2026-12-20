@@ -76,6 +76,8 @@ export function vendorProductView(p: VP, tree: CategoryTree, rates: Record<strin
     images: p.images.map((i) => i.url),
     image: p.images[0]?.url ?? null,
     variants: variantGroups(p.variants),
+    /** Each sellable option with its id (used when sending stock to a warehouse). */
+    variantRows: p.variants.map((v) => ({ id: v.id, sku: v.sku, options: (v.options ?? {}) as Record<string, string> })),
     createdAt: p.createdAt.toISOString(),
     updatedAt: p.updatedAt.toISOString(),
   };

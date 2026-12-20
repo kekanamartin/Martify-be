@@ -21,7 +21,10 @@
     "db:reset": "prisma migrate reset --force",
     "db:seed": "prisma db seed",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "backup": "tsx scripts/backup.mts",
+    "restore": "tsx scripts/restore.mts",
+    "restore:verify": "tsx scripts/verify-restore.mts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

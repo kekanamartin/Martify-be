@@ -1,0 +1,15 @@
+# Local development only: PostgreSQL 17 for the Martify API (backend/).
+#   docker compose up -d db   (run from the backend folder)
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: martify
+      POSTGRES_PASSWORD: martify
+      POSTGRES_DB: martify
+    ports:
+      - "5432:5432"
+    volumes:
+      - martify-db:/var/lib/postgresql/data
+volumes:
+  martify-db:

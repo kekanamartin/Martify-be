@@ -70,7 +70,7 @@ describe('auth', () => {
     expect(res.body.twoFactorRequired).toBe(false);
     const me = await api().get(`${P}/auth/me`).set(bearer(res.body.token));
     expect(me.body.user.email).toBe(ACCOUNTS.customer);
-    expect(me.body.user.permissions).toEqual(['account.self']);
+    expect(me.body.user.permissions).toEqual(['account.self', 'wallet.self']);
   });
 
   it('requires a second factor for staff', async () => {

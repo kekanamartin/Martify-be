@@ -1,10 +1,11 @@
-// Martify database schema (Module 1: foundation, users and catalogue).
+// Martify database schema (Module 1: foundation, users and catalogue;
+// Module 2: cart, checkout, orders, payments, invoices, notifications, support and reviews).
 //
 // Table names follow the specification's database section (Section N) in snake_case.
 // Module 1 creates identity and access, marketplace (catalogue + vendors), the
 // inventory/warehouse base and the minimal location tables needed to scope staff
-// roles (distribution centres, Retail Points). Orders, payments, wallets, returns
-// and logistics tables are added by Modules 2 to 4 in their own migrations.
+// roles (distribution centres, Retail Points). Module 2 adds the order tables.
+// Wallets, returns and logistics tables are added by Modules 3 and 4 in their own migrations.
 //
 // Money is stored as Decimal(12,2) in ZAR. Every commercial rule lives in `settings`.
 
@@ -49,13 +50,18 @@ model User {
   roles            UserRole[]
   sessions         UserSession[]
   otpCodes         OtpCode[]
-  auditLogs        AuditLog[]         @relation("AuditActor")
+  auditLogs        AuditLog[]            @relation("AuditActor")
   customer         Customer?
-  vendorsOwned     Vendor[]           @relation("VendorOwner")
+  vendorsOwned     Vendor[]              @relation("VendorOwner")
   warehouseStaff   WarehouseStaff[]
   dcStaff          DcStaff[]
   retailPointStaff RetailPointStaff[]
   deliveryPartner  DeliveryPartner?
+  notifications    Notification[]
+  supportTickets   SupportTicket[]
+  supportMessages  SupportMessage[]
+  reviews          ProductReview[]
+  deletionRequests DataDeletionRequest[]
 
   @@index([createdAt])
   @@map("users")
@@ -202,8 +208,12 @@ model Customer {
   userId    String   @unique @map("user_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at")
 
-  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
-  addresses CustomerAddress[]
+  user        User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addresses   CustomerAddress[]
+  cart        Cart?
+  wishlist    WishlistItem[]
+  orders      Order[]
+  redemptions CouponRedemption[]
 
   @@map("customers")
 }
@@ -302,13 +312,20 @@ model Vendor {
   createdAt          DateTime     @default(now()) @map("created_at")
   updatedAt          DateTime     @updatedAt @map("updated_at")
 
-  owner        User                      @relation("VendorOwner", fields: [ownerUserId], references: [id])
-  mainCategory Category?                 @relation(fields: [mainCategoryId], references: [id], onDelete: SetNull)
-  bankAccount  VendorBankAccount?
-  documents    VendorDocument[]
-  shipping     VendorShippingPreference?
-  products     Product[]
-  brands       Brand[]
+  owner            User                      @relation("VendorOwner", fields: [ownerUserId], references: [id])
+  mainCategory     Category?                 @relation(fields: [mainCategoryId], references: [id], onDelete: SetNull)
+  bankAccount      VendorBankAccount?
+  documents        VendorDocument[]
+  shipping         VendorShippingPreference?
+  products         Product[]
+  inboundShipments InboundShipment[]
+  brands           Brand[]
+  subOrders        VendorOrder[]
+  coupons          Coupon[]
+  promotions       Promotion[]
+  invoices         Invoice[]
+  commissionRules  CommissionRule[]
+  settlements      Settlement[]
 
   @@index([status])
   @@map("vendors")
@@ -392,11 +409,12 @@ model Category {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  parent         Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
-  children       Category[]        @relation("CategoryTree")
-  products       Product[]
-  extraProducts  ProductCategory[]
-  vendorsMainCat Vendor[]
+  parent          Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children        Category[]        @relation("CategoryTree")
+  products        Product[]
+  extraProducts   ProductCategory[]
+  vendorsMainCat  Vendor[]
+  commissionRules CommissionRule[]
 
   @@index([parentId])
   @@map("categories")
@@ -451,6 +469,8 @@ model Product {
   specs          Json             @default("[]")
   sku            String
   barcode        String?
+  /// Martify's own Code 128 label value (MPR…), assigned the first time a label is printed.
+  martifyCode    String?          @unique @map("martify_code")
   /// Prices are VAT-inclusive. VAT is only charged by VAT-registered vendors.
   vatApplicable  Boolean          @default(true) @map("vat_applicable")
   price          Decimal          @db.Decimal(12, 2)
@@ -477,13 +497,22 @@ model Product {
   createdAt      DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime         @updatedAt @map("updated_at")
 
-  vendor          Vendor            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  category        Category          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  brand           Brand?            @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  vendor          Vendor              @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  category        Category            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand           Brand?              @relation(fields: [brandId], references: [id], onDelete: SetNull)
   variants        ProductVariant[]
   images          ProductImage[]
   extraCategories ProductCategory[]
   inventory       Inventory[]
+  cartItems       CartItem[]
+  wishlistItems   WishlistItem[]
+  orderItems      OrderItem[]
+  promotionItems  PromotionItem[]
+  reviews         ProductReview[]
+  reservations    StockReservation[]
+  inboundItems    InboundItem[]
+  transferItems   StockTransferItem[]
+  movements       InventoryMovement[]
 
   @@unique([vendorId, sku])
   @@index([status])
@@ -512,13 +541,17 @@ model ProductVariant {
   options       Json
   sku           String
   barcode       String?
+  martifyCode   String?  @unique @map("martify_code")
   price         Decimal? @db.Decimal(12, 2)
   stockQuantity Int      @default(0) @map("stock_quantity")
   active        Boolean  @default(true)
   createdAt     DateTime @default(now()) @map("created_at")
 
-  product   Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
-  inventory Inventory[]
+  product       Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory     Inventory[]
+  cartItems     CartItem[]
+  inboundItems  InboundItem[]
+  transferItems StockTransferItem[]
 
   @@unique([productId, sku])
   @@map("product_variants")
@@ -570,6 +603,10 @@ model Warehouse {
   inventory        Inventory[]
   movements        InventoryMovement[]
   dcs              DistributionCentre[]
+  subOrders        VendorOrder[]
+  inbound          InboundShipment[]
+  transfersOut     StockTransfer[]      @relation("TransferFrom")
+  transfersIn      StockTransfer[]      @relation("TransferTo")
 
   @@map("warehouses")
 }
@@ -614,33 +651,45 @@ model Inventory {
   quantityDamaged   Int      @default(0) @map("quantity_damaged")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
-  warehouse       Warehouse        @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  product         Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
-  variant         ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: Cascade)
-  storageLocation StorageLocation? @relation(fields: [storageLocationId], references: [id], onDelete: SetNull)
+  warehouse       Warehouse          @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  product         Product            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant         ProductVariant?    @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  storageLocation StorageLocation?   @relation(fields: [storageLocationId], references: [id], onDelete: SetNull)
+  reservations    StockReservation[]
 
   @@unique([warehouseId, productId, variantId, storageLocationId])
   @@index([productId])
   @@map("inventory")
 }
 
-/// Append-only stock movement log (receipts, transfers, picks, adjustments; written from Module 3).
+/// Append-only stock ledger: every change to warehouse stock, with who, when, why and the quantity before and after.
 model InventoryMovement {
-  id          String   @id @default(uuid()) @db.Uuid
-  warehouseId String   @map("warehouse_id") @db.Uuid
-  productId   String   @map("product_id") @db.Uuid
-  variantId   String?  @map("variant_id") @db.Uuid
-  quantity    Int
+  id                String   @id @default(uuid()) @db.Uuid
+  warehouseId       String   @map("warehouse_id") @db.Uuid
+  productId         String   @map("product_id") @db.Uuid
+  variantId         String?  @map("variant_id") @db.Uuid
+  storageLocationId String?  @map("storage_location_id") @db.Uuid
+  /// Change in quantity (negative for stock leaving).
+  quantity          Int
   /// receipt | transfer_out | transfer_in | pick | adjustment | return | damage
-  type        String
-  reference   String?
-  note        String?
-  createdById String?  @map("created_by_id") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at")
+  type              String
+  /// Which counter changed: ON_HAND or DAMAGED.
+  bucket            String   @default("ON_HAND")
+  quantityBefore    Int      @default(0) @map("quantity_before")
+  quantityAfter     Int      @default(0) @map("quantity_after")
+  reference         String?
+  /// Short reason chosen by the person (required for adjustments).
+  reason            String?
+  note              String?
+  createdById       String?  @map("created_by_id") @db.Uuid
+  createdByRole     String?  @map("created_by_role")
+  createdAt         DateTime @default(now()) @map("created_at")
 
   warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([warehouseId, productId])
+  @@index([createdAt])
   @@map("inventory_movements")
 }
 
@@ -655,9 +704,11 @@ model DistributionCentre {
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
 
-  province  Province   @relation(fields: [provinceId], references: [id])
-  warehouse Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
-  staff     DcStaff[]
+  province      Province   @relation(fields: [provinceId], references: [id])
+  warehouse     Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  staff         DcStaff[]
+  manifestsFrom Manifest[] @relation("ManifestFromDc")
+  manifestsTo   Manifest[] @relation("ManifestToDc")
 
   @@map("distribution_centres")
 }
@@ -675,19 +726,30 @@ model DcStaff {
   @@map("dc_staff")
 }
 
-/// Base record so Retail Point Operator accounts can be scoped now; parcel handling arrives in Module 3.
+/// Collection points. Module 2 adds the customer-facing details (locator, checkout); parcel handling arrives in Module 3.
 model RetailPoint {
-  id         String   @id @default(uuid()) @db.Uuid
-  code       String   @unique
-  name       String
-  provinceId String   @map("province_id") @db.Uuid
-  address    String
-  city       String
-  active     Boolean  @default(true)
-  createdAt  DateTime @default(now()) @map("created_at")
+  id           String   @id @default(uuid()) @db.Uuid
+  code         String   @unique
+  name         String
+  provinceId   String   @map("province_id") @db.Uuid
+  address      String
+  suburb       String?
+  city         String
+  postalCode   String?  @map("postal_code")
+  phone        String?
+  openingHours String?  @map("opening_hours")
+  latitude     Decimal? @db.Decimal(9, 6)
+  longitude    Decimal? @db.Decimal(9, 6)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
-  province Province           @relation(fields: [provinceId], references: [id])
-  staff    RetailPointStaff[]
+  province  Province            @relation(fields: [provinceId], references: [id])
+  staff     RetailPointStaff[]
+  orders    Order[]
+  parcels   RetailPointParcel[]
+  fees      RetailPointFee[]
+  manifests Manifest[]
 
   @@map("retail_points")
 }
@@ -714,7 +776,1550 @@ model DeliveryPartner {
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shipments Shipment[]
 
   @@map("delivery_partners")
+}
+
+// ═══════════════════════════════════════════════════════════ Module 2: orders
+
+/// Sub-order statuses: the 22 from the specification (H1) plus the five extra states.
+/// The master order's status is derived from its sub-orders (src/modules/commerce/status.ts).
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAYMENT_CONFIRMED
+  AWAITING_VENDOR_PROCESSING
+  PROCESSING
+  READY_FOR_COURIER_COLLECTION
+  COLLECTED_FROM_VENDOR
+  RECEIVED_AT_WAREHOUSE
+  PICKING
+  PACKED
+  DISPATCHED_TO_DC
+  RECEIVED_AT_DC
+  DISPATCHED_TO_RETAIL_POINT
+  RECEIVED_AT_RETAIL_POINT
+  READY_FOR_COLLECTION
+  OUT_FOR_DELIVERY
+  DELIVERED
+  COLLECTED_BY_CUSTOMER
+  RETURN_REQUESTED
+  RETURN_IN_TRANSIT
+  RETURNED
+  REFUNDED
+  CANCELLED
+  PAYMENT_FAILED
+  DELIVERY_FAILED
+  RETURNED_TO_SENDER
+  PARTIALLY_RETURNED
+  PARTIALLY_REFUNDED
+}
+
+enum DeliveryMethod {
+  HOME_DELIVERY
+  RETAIL_POINT
+}
+
+enum OrderPaymentState {
+  UNPAID
+  PAID
+  FAILED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETE
+  FAILED
+  CANCELLED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum ReservationStatus {
+  /// Held for an unpaid order until it expires (settings: checkout.reservation_minutes).
+  ACTIVE
+  /// The order is paid; the stock stays allocated until it is picked (Module 3) or the order is cancelled.
+  COMMITTED
+  RELEASED
+}
+
+enum CouponType {
+  PERCENTAGE
+  FIXED
+}
+
+/// Who pays for a discount (recorded for vendor settlement in Module 4).
+enum FundingSource {
+  MARTIFY
+  VENDOR
+  SHARED
+}
+
+enum PromotionType {
+  TODAYS_DEAL
+  ONE_DAY_ONLY
+  SPECIAL_OFFER
+}
+
+enum ReviewStatus {
+  PENDING
+  PUBLISHED
+  REJECTED
+}
+
+enum TicketStatus {
+  OPEN
+  AWAITING_CUSTOMER
+  CLOSED
+}
+
+enum RefundStatus {
+  PENDING
+  COMPLETED
+  FAILED
+}
+
+enum DeletionStatus {
+  PENDING
+  COMPLETED
+  CANCELLED
+  REJECTED
+}
+
+/// One cart per signed-in customer. Guests keep their cart in the browser and merge it at sign-in.
+model Cart {
+  id         String   @id @default(uuid()) @db.Uuid
+  customerId String   @unique @map("customer_id") @db.Uuid
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  customer Customer   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items    CartItem[]
+
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  cartId    String   @map("cart_id") @db.Uuid
+  productId String   @map("product_id") @db.Uuid
+  variantId String?  @map("variant_id") @db.Uuid
+  quantity  Int
+  addedAt   DateTime @default(now()) @map("added_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  cart    Cart            @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([cartId])
+  @@map("cart_items")
+}
+
+model WishlistItem {
+  customerId String   @map("customer_id") @db.Uuid
+  productId  String   @map("product_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([customerId, productId])
+  @@map("wishlist_items")
+}
+
+model Coupon {
+  id               String        @id @default(uuid()) @db.Uuid
+  /// Stored upper-case; customers may type any case.
+  code             String        @unique
+  description      String?
+  type             CouponType
+  /// Percentage (0–100) or a fixed rand amount.
+  value            Decimal       @db.Decimal(12, 2)
+  /// Largest discount for a percentage coupon (optional).
+  maxDiscount      Decimal?      @map("max_discount") @db.Decimal(12, 2)
+  minSpend         Decimal?      @map("min_spend") @db.Decimal(12, 2)
+  startsAt         DateTime      @map("starts_at")
+  endsAt           DateTime      @map("ends_at")
+  /// Total uses across all customers (null = no limit).
+  usageLimit       Int?          @map("usage_limit")
+  perCustomerLimit Int?          @map("per_customer_limit")
+  /// Confirmed and pending uses (released again when an unpaid order fails or is cancelled).
+  usedCount        Int           @default(0) @map("used_count")
+  fundedBy         FundingSource @default(MARTIFY) @map("funded_by")
+  /// Vendor's share (%) when fundedBy = SHARED.
+  vendorSharePct   Decimal?      @map("vendor_share_pct") @db.Decimal(5, 2)
+  /// Set for a vendor's own coupon: it then only discounts that vendor's items.
+  vendorId         String?       @map("vendor_id") @db.Uuid
+  active           Boolean       @default(true)
+  createdById      String?       @map("created_by_id") @db.Uuid
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  vendor      Vendor?            @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  redemptions CouponRedemption[]
+  orders      Order[]
+
+  @@map("coupons")
+}
+
+model CouponRedemption {
+  id         String   @id @default(uuid()) @db.Uuid
+  couponId   String   @map("coupon_id") @db.Uuid
+  customerId String   @map("customer_id") @db.Uuid
+  orderId    String   @unique @map("order_id") @db.Uuid
+  amount     Decimal  @db.Decimal(12, 2)
+  /// False once the order failed or was cancelled before payment (the use is given back).
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  coupon   Coupon   @relation(fields: [couponId], references: [id], onDelete: Restrict)
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([couponId, customerId])
+  @@map("coupon_redemptions")
+}
+
+/// Today's Deals, One Day Only and Special Offers: a promotional price for listed products between two times.
+model Promotion {
+  id          String        @id @default(uuid()) @db.Uuid
+  type        PromotionType
+  title       String
+  description String?
+  startsAt    DateTime      @map("starts_at")
+  endsAt      DateTime      @map("ends_at")
+  active      Boolean       @default(true)
+  /// Set when a vendor runs the promotion on its own products (vendor-funded).
+  vendorId    String?       @map("vendor_id") @db.Uuid
+  fundedBy    FundingSource @default(VENDOR) @map("funded_by")
+  createdById String?       @map("created_by_id") @db.Uuid
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  vendor Vendor?         @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  items  PromotionItem[]
+
+  @@index([type, startsAt, endsAt])
+  @@map("promotions")
+}
+
+model PromotionItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  promotionId String  @map("promotion_id") @db.Uuid
+  productId   String  @map("product_id") @db.Uuid
+  promoPrice  Decimal @map("promo_price") @db.Decimal(12, 2)
+  /// Units that may be sold at the promotional price (null = until stock runs out).
+  stockLimit  Int?    @map("stock_limit")
+  soldCount   Int     @default(0) @map("sold_count")
+
+  promotion  Promotion   @relation(fields: [promotionId], references: [id], onDelete: Cascade)
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@unique([promotionId, productId])
+  @@map("promotion_items")
+}
+
+/// Master order: one per checkout. Money is VAT-inclusive ZAR.
+model Order {
+  id                   String            @id @default(uuid()) @db.Uuid
+  /// Customer-facing number, e.g. MTF-26-000123.
+  orderNumber          String            @unique @map("order_number")
+  customerId           String            @map("customer_id") @db.Uuid
+  email                String
+  phone                String?
+  /// Derived from the sub-orders; never set directly.
+  status               OrderStatus       @default(PENDING_PAYMENT)
+  paymentState         OrderPaymentState @default(UNPAID) @map("payment_state")
+  deliveryMethod       DeliveryMethod    @map("delivery_method")
+  /// Copy of the delivery address at checkout (kept even if the address book changes).
+  shippingAddress      Json?             @map("shipping_address")
+  retailPointId        String?           @map("retail_point_id") @db.Uuid
+  subtotal             Decimal           @db.Decimal(12, 2)
+  discountTotal        Decimal           @default(0) @map("discount_total") @db.Decimal(12, 2)
+  deliveryFee          Decimal           @default(0) @map("delivery_fee") @db.Decimal(12, 2)
+  vatTotal             Decimal           @default(0) @map("vat_total") @db.Decimal(12, 2)
+  total                Decimal           @db.Decimal(12, 2)
+  /// Part of the total paid with wallet credit (Module 4A). The rest is paid through PayFast.
+  walletAmount         Decimal           @default(0) @map("wallet_amount") @db.Decimal(12, 2)
+  totalWeightKg        Decimal           @default(0) @map("total_weight_kg") @db.Decimal(10, 3)
+  couponId             String?           @map("coupon_id") @db.Uuid
+  couponCode           String?           @map("coupon_code")
+  /// Unpaid orders give their stock back after this time.
+  reservationExpiresAt DateTime?         @map("reservation_expires_at")
+  termsAcceptedAt      DateTime          @map("terms_accepted_at")
+  paidAt               DateTime?         @map("paid_at")
+  cancelledAt          DateTime?         @map("cancelled_at")
+  /// Settings snapshot used for the totals (VAT rate, bands, threshold) so old orders stay explainable.
+  pricingSnapshot      Json?             @map("pricing_snapshot")
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @updatedAt @map("updated_at")
+
+  customer     Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  retailPoint  RetailPoint?         @relation(fields: [retailPointId], references: [id], onDelete: SetNull)
+  coupon       Coupon?              @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  subOrders    VendorOrder[]
+  items        OrderItem[]
+  history      OrderStatusHistory[]
+  payments     Payment[]
+  reservations StockReservation[]
+  redemption   CouponRedemption?
+  invoices     Invoice[]
+  refunds      Refund[]
+  tickets      SupportTicket[]
+  returns      ReturnRequest[]
+
+  @@index([customerId, createdAt])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+/// Vendor sub-order: one per vendor in a checkout, with its own fulfilment, tracking, status and money split.
+model VendorOrder {
+  id               String           @id @default(uuid()) @db.Uuid
+  orderId          String           @map("order_id") @db.Uuid
+  vendorId         String           @map("vendor_id") @db.Uuid
+  /// e.g. MTF-26-000123-1
+  subOrderNumber   String           @unique @map("sub_order_number")
+  fulfilment       FulfilmentMethod
+  warehouseId      String?          @map("warehouse_id") @db.Uuid
+  /// Unique tracking number for this parcel (specification section I).
+  trackingNumber   String           @unique @map("tracking_number")
+  /// Courier waybill (Shipday) added by the vendor or Module 3.
+  courierReference String?          @map("courier_reference")
+  status           OrderStatus      @default(PENDING_PAYMENT)
+  subtotal         Decimal          @db.Decimal(12, 2)
+  discount         Decimal          @default(0) @db.Decimal(12, 2)
+  /// Part of the discount paid by Martify (added back to the vendor's amount).
+  discountMartify  Decimal          @default(0) @map("discount_martify") @db.Decimal(12, 2)
+  /// Part of the discount paid by the vendor.
+  discountVendor   Decimal          @default(0) @map("discount_vendor") @db.Decimal(12, 2)
+  deliveryFee      Decimal          @default(0) @map("delivery_fee") @db.Decimal(12, 2)
+  vatAmount        Decimal          @default(0) @map("vat_amount") @db.Decimal(12, 2)
+  commissionAmount Decimal          @default(0) @map("commission_amount") @db.Decimal(12, 2)
+  /// What the vendor earns (before Module 4 fees and payouts).
+  vendorAmount     Decimal          @default(0) @map("vendor_amount") @db.Decimal(12, 2)
+  total            Decimal          @db.Decimal(12, 2)
+  weightKg         Decimal          @default(0) @map("weight_kg") @db.Decimal(10, 3)
+  vatRegistered    Boolean          @default(false) @map("vat_registered")
+  cancelReason     String?          @map("cancel_reason")
+  /// Module 3 fulfilment: warehouse pick, pack and dispatch.
+  pickStartedAt    DateTime?        @map("pick_started_at")
+  packedAt         DateTime?        @map("packed_at")
+  /// Weight measured at the packing bench (kg).
+  packedWeightKg   Decimal?         @map("packed_weight_kg") @db.Decimal(10, 3)
+  packageCount     Int              @default(1) @map("package_count")
+  dispatchedAt     DateTime?        @map("dispatched_at")
+  pickedById       String?          @map("picked_by_id") @db.Uuid
+  packedById       String?          @map("packed_by_id") @db.Uuid
+  deliveryAttempts Int              @default(0) @map("delivery_attempts")
+  deliveredAt      DateTime?        @map("delivered_at")
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  order             Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor            Vendor               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  warehouse         Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  items             OrderItem[]
+  history           OrderStatusHistory[]
+  reservations      StockReservation[]
+  invoice           Invoice?
+  refunds           Refund[]
+  pickLines         PickLine[]
+  shipments         Shipment[]
+  events            ShipmentEvent[]
+  manifestParcels   ManifestParcel[]
+  retailPointParcel RetailPointParcel?
+  returns           ReturnRequest[]
+  commissionEntries CommissionEntry[]
+  ledgerLines       LedgerLine[]
+
+  @@index([vendorId, createdAt])
+  @@index([status])
+  @@map("vendor_orders")
+}
+
+model OrderItem {
+  id               String         @id @default(uuid()) @db.Uuid
+  orderId          String         @map("order_id") @db.Uuid
+  vendorOrderId    String         @map("vendor_order_id") @db.Uuid
+  productId        String         @map("product_id") @db.Uuid
+  variantId        String?        @map("variant_id") @db.Uuid
+  variantOptions   Json?          @map("variant_options")
+  promotionItemId  String?        @map("promotion_item_id") @db.Uuid
+  categoryId       String         @map("category_id") @db.Uuid
+  name             String
+  sku              String
+  imageUrl         String?        @map("image_url")
+  quantity         Int
+  /// Units cancelled (vendor out of stock or customer cancellation).
+  cancelledQty     Int            @default(0) @map("cancelled_qty")
+  /// Normal selling price per unit at checkout (product or variant price).
+  listUnitPrice    Decimal        @map("list_unit_price") @db.Decimal(12, 2)
+  /// Price per unit charged before coupons (promotion price when one applied).
+  unitPrice        Decimal        @map("unit_price") @db.Decimal(12, 2)
+  lineSubtotal     Decimal        @map("line_subtotal") @db.Decimal(12, 2)
+  /// Promotion discount (list minus promotion price) for the line.
+  promoDiscount    Decimal        @default(0) @map("promo_discount") @db.Decimal(12, 2)
+  promoFundedBy    FundingSource? @map("promo_funded_by")
+  /// Coupon discount allocated to this line.
+  couponDiscount   Decimal        @default(0) @map("coupon_discount") @db.Decimal(12, 2)
+  discountMartify  Decimal        @default(0) @map("discount_martify") @db.Decimal(12, 2)
+  discountVendor   Decimal        @default(0) @map("discount_vendor") @db.Decimal(12, 2)
+  vatRate          Decimal        @default(0) @map("vat_rate") @db.Decimal(5, 2)
+  vatAmount        Decimal        @default(0) @map("vat_amount") @db.Decimal(12, 2)
+  lineTotal        Decimal        @map("line_total") @db.Decimal(12, 2)
+  commissionRate   Decimal        @default(0) @map("commission_rate") @db.Decimal(5, 2)
+  commissionAmount Decimal        @default(0) @map("commission_amount") @db.Decimal(12, 2)
+  /// The commission rule that gave the rate (Module 4A), kept so the figure can be explained later.
+  commissionRuleId String?        @map("commission_rule_id") @db.Uuid
+  vendorAmount     Decimal        @default(0) @map("vendor_amount") @db.Decimal(12, 2)
+  weightKg         Decimal        @default(0) @map("weight_kg") @db.Decimal(10, 3)
+  createdAt        DateTime       @default(now()) @map("created_at")
+
+  order             Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder       VendorOrder        @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  promotionItem     PromotionItem?     @relation(fields: [promotionItemId], references: [id], onDelete: SetNull)
+  reservations      StockReservation[]
+  review            ProductReview?
+  pickLines         PickLine[]
+  returnItems       ReturnItem[]
+  refundItems       RefundItem[]
+  commissionEntries CommissionEntry[]
+
+  @@index([orderId])
+  @@index([vendorOrderId])
+  @@map("order_items")
+}
+
+/// Every status change: when, who (user and role, or SYSTEM) and why.
+model OrderStatusHistory {
+  id            String       @id @default(uuid()) @db.Uuid
+  orderId       String       @map("order_id") @db.Uuid
+  vendorOrderId String?      @map("vendor_order_id") @db.Uuid
+  fromStatus    OrderStatus? @map("from_status")
+  toStatus      OrderStatus  @map("to_status")
+  actorId       String?      @map("actor_id") @db.Uuid
+  actorRole     String       @map("actor_role")
+  reason        String?
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder? @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@index([vendorOrderId, createdAt])
+  @@map("order_status_history")
+}
+
+/// Stock held for an order line: at a warehouse (inventory row) or at the vendor (product stock).
+model StockReservation {
+  id            String            @id @default(uuid()) @db.Uuid
+  orderId       String            @map("order_id") @db.Uuid
+  vendorOrderId String            @map("vendor_order_id") @db.Uuid
+  orderItemId   String            @map("order_item_id") @db.Uuid
+  productId     String            @map("product_id") @db.Uuid
+  /// Null when the stock is the vendor's own (products.stock_quantity).
+  inventoryId   String?           @map("inventory_id") @db.Uuid
+  quantity      Int
+  status        ReservationStatus @default(ACTIVE)
+  expiresAt     DateTime          @map("expires_at")
+  releasedAt    DateTime?         @map("released_at")
+  releaseReason String?           @map("release_reason")
+  createdAt     DateTime          @default(now()) @map("created_at")
+
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  orderItem   OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  product     Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  inventory   Inventory?  @relation(fields: [inventoryId], references: [id], onDelete: Restrict)
+
+  @@index([status, expiresAt])
+  @@index([orderId])
+  @@map("stock_reservations")
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  orderId           String        @map("order_id") @db.Uuid
+  provider          String        @default("payfast")
+  /// mock | sandbox | live
+  mode              String
+  /// Our reference sent to PayFast as m_payment_id.
+  reference         String        @unique
+  /// PayFast's pf_payment_id (set by the ITN).
+  providerPaymentId String?       @unique @map("provider_payment_id")
+  amount            Decimal       @db.Decimal(12, 2)
+  amountRefunded    Decimal       @default(0) @map("amount_refunded") @db.Decimal(12, 2)
+  /// PayFast fee reported in the ITN (amount_fee; negative number from PayFast).
+  feeAmount         Decimal?      @map("fee_amount") @db.Decimal(12, 2)
+  status            PaymentStatus @default(PENDING)
+  paymentMethod     String?       @map("payment_method")
+  failureReason     String?       @map("failure_reason")
+  verifiedAt        DateTime?     @map("verified_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  order         Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  notifications PaymentNotification[]
+  refunds       Refund[]
+
+  @@index([orderId])
+  @@index([status, createdAt])
+  @@map("payments")
+}
+
+/// Every ITN received, with the verification result (kept for reconciliation and disputes).
+model PaymentNotification {
+  id                String   @id @default(uuid()) @db.Uuid
+  paymentId         String?  @map("payment_id") @db.Uuid
+  providerPaymentId String?  @map("provider_payment_id")
+  paymentStatus     String?  @map("payment_status")
+  payload           Json
+  sourceIp          String?  @map("source_ip")
+  /// processed | duplicate | rejected
+  result            String
+  reason            String?
+  simulated         Boolean  @default(false)
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([paymentId])
+  @@index([providerPaymentId])
+  @@map("payment_notifications")
+}
+
+model Refund {
+  id                String       @id @default(uuid()) @db.Uuid
+  reference         String       @unique
+  /// The PayFast payment that is refunded (empty when the order was paid only with wallet credit).
+  paymentId         String?      @map("payment_id") @db.Uuid
+  orderId           String       @map("order_id") @db.Uuid
+  vendorOrderId     String?      @map("vendor_order_id") @db.Uuid
+  /// Total refunded to the customer (PayFast part plus wallet part).
+  amount            Decimal      @db.Decimal(12, 2)
+  /// Part of the refund that goes to the customer's wallet (Module 4A).
+  walletAmount      Decimal      @default(0) @map("wallet_amount") @db.Decimal(12, 2)
+  /// ORIGINAL (back to the original payment method) or WALLET.
+  destination       String       @default("ORIGINAL")
+  reason            String
+  status            RefundStatus @default(PENDING)
+  providerReference String?      @map("provider_reference")
+  failureReason     String?      @map("failure_reason")
+  /// What the refund takes back from the vendor and from Martify (explains the ledger entries).
+  goodsAmount       Decimal      @default(0) @map("goods_amount") @db.Decimal(12, 2)
+  deliveryAmount    Decimal      @default(0) @map("delivery_amount") @db.Decimal(12, 2)
+  vendorReverse     Decimal      @default(0) @map("vendor_reverse") @db.Decimal(12, 2)
+  martifyReverse    Decimal      @default(0) @map("martify_reverse") @db.Decimal(12, 2)
+  commissionReverse Decimal      @default(0) @map("commission_reverse") @db.Decimal(12, 2)
+  /// Set when the refund came from a return, a dispute or a cancellation.
+  returnRequestId   String?      @unique @map("return_request_id") @db.Uuid
+  disputeId         String?      @map("dispute_id") @db.Uuid
+  createdById       String?      @map("created_by_id") @db.Uuid
+  createdAt         DateTime     @default(now()) @map("created_at")
+  completedAt       DateTime?    @map("completed_at")
+
+  payment       Payment?       @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  vendorOrder   VendorOrder?   @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+  items         RefundItem[]
+  returnRequest ReturnRequest? @relation(fields: [returnRequestId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([vendorOrderId])
+  @@map("refunds")
+}
+
+/// Which units a refund pays for. The total over all refunds can never go above what was bought.
+model RefundItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  refundId         String  @map("refund_id") @db.Uuid
+  orderItemId      String  @map("order_item_id") @db.Uuid
+  quantity         Int
+  goodsAmount      Decimal @map("goods_amount") @db.Decimal(12, 2)
+  vendorAmount     Decimal @map("vendor_amount") @db.Decimal(12, 2)
+  commissionAmount Decimal @map("commission_amount") @db.Decimal(12, 2)
+
+  refund    Refund    @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@index([refundId])
+  @@index([orderItemId])
+  @@map("refund_items")
+}
+
+/// Gap-free counters (invoice numbers). Incremented with a row lock inside the issuing transaction.
+model DocumentCounter {
+  key       String   @id
+  nextValue Int      @default(1) @map("next_value")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("document_counters")
+}
+
+/// Tax invoice issued in the vendor's name (Martify acts as agent), one per paid sub-order.
+model Invoice {
+  id            String   @id @default(uuid()) @db.Uuid
+  /// Sequential and never reused, e.g. INV-000001.
+  invoiceNumber String   @unique @map("invoice_number")
+  sequence      Int      @unique
+  vendorOrderId String   @unique @map("vendor_order_id") @db.Uuid
+  orderId       String   @map("order_id") @db.Uuid
+  vendorId      String   @map("vendor_id") @db.Uuid
+  /// True = "Tax invoice" with VAT lines; false = "Invoice" without VAT.
+  vatRegistered Boolean  @map("vat_registered")
+  /// Seller, buyer, lines and totals frozen at issue time (the PDF is rendered from this).
+  snapshot      Json
+  issuedAt      DateTime @default(now()) @map("issued_at")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Restrict)
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([vendorId, issuedAt])
+  @@map("invoices")
+}
+
+/// Admin-editable message templates. Placeholders use {{name}}.
+model NotificationTemplate {
+  key         String   @id
+  name        String
+  description String?
+  /// Shown in the in-app notification list and used as the email subject.
+  subject     String
+  body        String
+  /// Which channels this template goes out on.
+  sendEmail   Boolean  @default(true) @map("send_email")
+  sendInApp   Boolean  @default(true) @map("send_in_app")
+  /// Text message (SMS) copy; sent when send_sms is on and the customer has a mobile number.
+  sendSms     Boolean  @default(false) @map("send_sms")
+  smsBody     String?  @map("sms_body")
+  active      Boolean  @default(true)
+  /// Placeholders the template may use (documentation for admins).
+  variables   String[] @default([])
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("notification_templates")
+}
+
+model Notification {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @map("user_id") @db.Uuid
+  templateKey String?   @map("template_key")
+  title       String
+  body        String
+  link        String?
+  readAt      DateTime? @map("read_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+model SupportTicket {
+  id         String       @id @default(uuid()) @db.Uuid
+  /// e.g. TKT-7F3A21
+  reference  String       @unique
+  userId     String       @map("user_id") @db.Uuid
+  orderId    String?      @map("order_id") @db.Uuid
+  subject    String
+  category   String
+  status     TicketStatus @default(OPEN)
+  closedAt   DateTime?    @map("closed_at")
+  closedById String?      @map("closed_by_id") @db.Uuid
+  createdAt  DateTime     @default(now()) @map("created_at")
+  updatedAt  DateTime     @updatedAt @map("updated_at")
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  order    Order?           @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  messages SupportMessage[]
+
+  @@index([status, updatedAt])
+  @@index([userId])
+  @@map("support_tickets")
+}
+
+model SupportMessage {
+  id         String   @id @default(uuid()) @db.Uuid
+  ticketId   String   @map("ticket_id") @db.Uuid
+  authorId   String?  @map("author_id") @db.Uuid
+  /// customer | staff
+  authorType String   @map("author_type")
+  body       String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author User?         @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId, createdAt])
+  @@map("support_messages")
+}
+
+/// Reviews come only from verified buyers of a delivered item (one per order line) and are moderated.
+model ProductReview {
+  id             String       @id @default(uuid()) @db.Uuid
+  productId      String       @map("product_id") @db.Uuid
+  userId         String       @map("user_id") @db.Uuid
+  orderItemId    String       @unique @map("order_item_id") @db.Uuid
+  rating         Int
+  title          String
+  body           String
+  status         ReviewStatus @default(PENDING)
+  moderationNote String?      @map("moderation_note")
+  moderatedById  String?      @map("moderated_by_id") @db.Uuid
+  moderatedAt    DateTime?    @map("moderated_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([productId, status])
+  @@index([status, createdAt])
+  @@map("product_reviews")
+}
+
+/// "Delete my account" requests (POPIA). Processed after the grace period in settings; order and
+/// financial records are anonymised, not deleted, for the retention period.
+model DataDeletionRequest {
+  id           String         @id @default(uuid()) @db.Uuid
+  userId       String?        @map("user_id") @db.Uuid
+  email        String
+  reason       String?
+  status       DeletionStatus @default(PENDING)
+  processAfter DateTime       @map("process_after")
+  processedAt  DateTime?      @map("processed_at")
+  outcome      String?
+  createdAt    DateTime       @default(now()) @map("created_at")
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([status, processAfter])
+  @@map("data_deletion_requests")
+}
+
+// ═══════════════════════════════════════════════════════════ Module 3: warehouses, logistics, Retail Points
+
+enum InboundStatus {
+  SUBMITTED
+  RECEIVING
+  RECEIVED
+  RECEIVED_WITH_DIFFERENCES
+  CANCELLED
+}
+
+/// A vendor's announcement that stock is on its way to a Martify warehouse.
+model InboundShipment {
+  id            String        @id @default(uuid()) @db.Uuid
+  /// e.g. IBS-26-000001
+  reference     String        @unique
+  vendorId      String        @map("vendor_id") @db.Uuid
+  warehouseId   String        @map("warehouse_id") @db.Uuid
+  status        InboundStatus @default(SUBMITTED)
+  carrier       String?
+  expectedAt    DateTime?     @map("expected_at")
+  notes         String?
+  receivingNote String?       @map("receiving_note")
+  createdById   String?       @map("created_by_id") @db.Uuid
+  receivedById  String?       @map("received_by_id") @db.Uuid
+  startedAt     DateTime?     @map("started_at")
+  completedAt   DateTime?     @map("completed_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  vendor    Vendor        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  warehouse Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  items     InboundItem[]
+
+  @@index([warehouseId, status])
+  @@index([vendorId, createdAt])
+  @@map("inbound_shipments")
+}
+
+model InboundItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  inboundId   String  @map("inbound_id") @db.Uuid
+  productId   String  @map("product_id") @db.Uuid
+  variantId   String? @map("variant_id") @db.Uuid
+  expectedQty Int     @map("expected_qty")
+  receivedQty Int     @default(0) @map("received_qty")
+  damagedQty  Int     @default(0) @map("damaged_qty")
+
+  inbound InboundShipment @relation(fields: [inboundId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([inboundId])
+  @@map("inbound_items")
+}
+
+enum TransferStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  IN_TRANSIT
+  RECEIVED
+  RECEIVED_WITH_DIFFERENCES
+  CANCELLED
+}
+
+/// Stock moving between two Martify warehouses. It only becomes available at the destination after it is received.
+model StockTransfer {
+  id              String         @id @default(uuid()) @db.Uuid
+  /// e.g. TRF-26-000001
+  reference       String         @unique
+  fromWarehouseId String         @map("from_warehouse_id") @db.Uuid
+  toWarehouseId   String         @map("to_warehouse_id") @db.Uuid
+  status          TransferStatus @default(REQUESTED)
+  reason          String?
+  decisionNote    String?        @map("decision_note")
+  requestedById   String?        @map("requested_by_id") @db.Uuid
+  approvedById    String?        @map("approved_by_id") @db.Uuid
+  dispatchedById  String?        @map("dispatched_by_id") @db.Uuid
+  receivedById    String?        @map("received_by_id") @db.Uuid
+  requestedAt     DateTime       @default(now()) @map("requested_at")
+  approvedAt      DateTime?      @map("approved_at")
+  dispatchedAt    DateTime?      @map("dispatched_at")
+  receivedAt      DateTime?      @map("received_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  from  Warehouse           @relation("TransferFrom", fields: [fromWarehouseId], references: [id], onDelete: Restrict)
+  to    Warehouse           @relation("TransferTo", fields: [toWarehouseId], references: [id], onDelete: Restrict)
+  items StockTransferItem[]
+
+  @@index([status])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id            String  @id @default(uuid()) @db.Uuid
+  transferId    String  @map("transfer_id") @db.Uuid
+  productId     String  @map("product_id") @db.Uuid
+  variantId     String? @map("variant_id") @db.Uuid
+  quantity      Int
+  dispatchedQty Int     @default(0) @map("dispatched_qty")
+  receivedQty   Int     @default(0) @map("received_qty")
+  damagedQty    Int     @default(0) @map("damaged_qty")
+
+  transfer StockTransfer   @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product  Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant  ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([transferId])
+  @@map("stock_transfer_items")
+}
+
+/// One line of a warehouse pick list (created when picking starts, from the stock reservations).
+model PickLine {
+  id                  String  @id @default(uuid()) @db.Uuid
+  vendorOrderId       String  @map("vendor_order_id") @db.Uuid
+  orderItemId         String  @map("order_item_id") @db.Uuid
+  productId           String  @map("product_id") @db.Uuid
+  variantId           String? @map("variant_id") @db.Uuid
+  inventoryId         String? @map("inventory_id") @db.Uuid
+  storageLocationCode String? @map("storage_location_code")
+  quantity            Int
+  pickedQty           Int     @default(0) @map("picked_qty")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  orderItem   OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([vendorOrderId])
+  @@map("pick_lines")
+}
+
+enum ShipmentKind {
+  VENDOR_PICKUP
+  WAREHOUSE_TO_DC
+  DC_TO_RETAIL_POINT
+  HOME_DELIVERY
+  CUSTOMER_RETURN
+  RETURN_TO_SENDER
+}
+
+enum ShipmentStatus {
+  CREATED
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  ARRIVED
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum ShipmentProvider {
+  MOCK
+  SHIPDAY
+}
+
+/// One delivery task (one Shipday order) for one leg of a parcel's journey.
+model Shipment {
+  id                String           @id @default(uuid()) @db.Uuid
+  vendorOrderId     String           @map("vendor_order_id") @db.Uuid
+  kind              ShipmentKind
+  status            ShipmentStatus   @default(CREATED)
+  provider          ShipmentProvider @default(MOCK)
+  /// The Shipday order id (also stored on the parcel as courierReference).
+  providerOrderId   String?          @unique @map("provider_order_id")
+  trackingUrl       String?          @map("tracking_url")
+  driverId          String?          @map("driver_id") @db.Uuid
+  fromLabel         String           @map("from_label")
+  toLabel           String           @map("to_label")
+  fromWarehouseId   String?          @map("from_warehouse_id") @db.Uuid
+  fromDcId          String?          @map("from_dc_id") @db.Uuid
+  toDcId            String?          @map("to_dc_id") @db.Uuid
+  toRetailPointId   String?          @map("to_retail_point_id") @db.Uuid
+  fromRetailPointId String?          @map("from_retail_point_id") @db.Uuid
+  toWarehouseId     String?          @map("to_warehouse_id") @db.Uuid
+  manifestId        String?          @map("manifest_id") @db.Uuid
+  returnRequestId   String?          @map("return_request_id") @db.Uuid
+  attempt           Int              @default(1)
+  failureReason     String?          @map("failure_reason")
+  pickedUpAt        DateTime?        @map("picked_up_at")
+  deliveredAt       DateTime?        @map("delivered_at")
+  podName           String?          @map("pod_name")
+  podNote           String?          @map("pod_note")
+  podPhotoKey       String?          @map("pod_photo_key")
+  podAt             DateTime?        @map("pod_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  vendorOrder VendorOrder      @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  driver      DeliveryPartner? @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  events      ShipmentEvent[]
+
+  @@index([vendorOrderId])
+  @@index([driverId, status])
+  @@index([status])
+  @@map("shipments")
+}
+
+/// Every scan or movement of a parcel. `message` and `location` are public (shown on tracking); `internal` is staff only.
+model ShipmentEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  vendorOrderId String   @map("vendor_order_id") @db.Uuid
+  shipmentId    String?  @map("shipment_id") @db.Uuid
+  /// e.g. PICK_STARTED, PACKED, DISPATCHED, DC_SCAN_IN, RP_RECEIVED, COLLECTED, DELIVERED, DELIVERY_FAILED
+  type          String
+  message       String
+  location      String?
+  /// SCAN | SHIPDAY | DRIVER | SYSTEM | STAFF
+  source        String
+  actorId       String?  @map("actor_id") @db.Uuid
+  actorRole     String?  @map("actor_role")
+  internal      Json?
+  /// False for staff-only lines (never shown on public tracking).
+  visible       Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  shipment    Shipment?   @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+
+  @@index([vendorOrderId, createdAt])
+  @@map("shipment_events")
+}
+
+/// Every Shipday webhook call. The unique key makes a repeated event change nothing twice.
+model ShipmentWebhookEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  eventKey        String   @unique @map("event_key")
+  providerOrderId String?  @map("provider_order_id")
+  event           String
+  /// applied | ignored | unknown_order
+  outcome         String
+  detail          String?
+  payload         Json
+  receivedAt      DateTime @default(now()) @map("received_at")
+
+  @@map("shipment_webhook_events")
+}
+
+enum ManifestKind {
+  WAREHOUSE_TO_DC
+  DC_TO_RETAIL_POINT
+}
+
+enum ManifestStatus {
+  OPEN
+  DISPATCHED
+  COMPLETED
+  COMPLETED_WITH_DISCREPANCIES
+}
+
+/// A batch of parcels travelling together: warehouse to DC, or DC to a Retail Point (route).
+model Manifest {
+  id              String         @id @default(uuid()) @db.Uuid
+  /// e.g. MAN-26-000001
+  reference       String         @unique
+  kind            ManifestKind
+  status          ManifestStatus @default(OPEN)
+  fromWarehouseId String?        @map("from_warehouse_id") @db.Uuid
+  fromDcId        String?        @map("from_dc_id") @db.Uuid
+  toDcId          String?        @map("to_dc_id") @db.Uuid
+  toRetailPointId String?        @map("to_retail_point_id") @db.Uuid
+  routeName       String?        @map("route_name")
+  driverId        String?        @map("driver_id") @db.Uuid
+  createdById     String?        @map("created_by_id") @db.Uuid
+  dispatchedAt    DateTime?      @map("dispatched_at")
+  completedAt     DateTime?      @map("completed_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  fromDc        DistributionCentre?   @relation("ManifestFromDc", fields: [fromDcId], references: [id], onDelete: SetNull)
+  toDc          DistributionCentre?   @relation("ManifestToDc", fields: [toDcId], references: [id], onDelete: SetNull)
+  toRetailPoint RetailPoint?          @relation(fields: [toRetailPointId], references: [id], onDelete: SetNull)
+  parcels       ManifestParcel[]
+  discrepancies ManifestDiscrepancy[]
+
+  @@index([status, kind])
+  @@map("manifests")
+}
+
+model ManifestParcel {
+  id            String    @id @default(uuid()) @db.Uuid
+  manifestId    String    @map("manifest_id") @db.Uuid
+  vendorOrderId String    @map("vendor_order_id") @db.Uuid
+  addedAt       DateTime  @default(now()) @map("added_at")
+  receivedAt    DateTime? @map("received_at")
+
+  manifest    Manifest    @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@unique([manifestId, vendorOrderId])
+  @@map("manifest_parcels")
+}
+
+enum DiscrepancyKind {
+  MISSING
+  EXTRA
+  DAMAGED
+}
+
+model ManifestDiscrepancy {
+  id             String          @id @default(uuid()) @db.Uuid
+  manifestId     String?         @map("manifest_id") @db.Uuid
+  vendorOrderId  String?         @map("vendor_order_id") @db.Uuid
+  trackingNumber String          @map("tracking_number")
+  kind           DiscrepancyKind
+  note           String?
+  /// DC or RETAIL_POINT, and the id of that location (so each location only sees its own).
+  atType         String          @map("at_type")
+  atId           String          @map("at_id") @db.Uuid
+  resolved       Boolean         @default(false)
+  resolutionNote String?         @map("resolution_note")
+  createdById    String?         @map("created_by_id") @db.Uuid
+  resolvedById   String?         @map("resolved_by_id") @db.Uuid
+  createdAt      DateTime        @default(now()) @map("created_at")
+  resolvedAt     DateTime?       @map("resolved_at")
+
+  manifest Manifest? @relation(fields: [manifestId], references: [id], onDelete: SetNull)
+
+  @@index([atType, atId, resolved])
+  @@map("manifest_discrepancies")
+}
+
+enum RetailPointParcelStatus {
+  EXPECTED
+  RECEIVED
+  READY
+  COLLECTED
+  RETURNED
+}
+
+/// A parcel at (or on its way to) a Retail Point, with its collection code and holding clock.
+model RetailPointParcel {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  vendorOrderId       String                  @unique @map("vendor_order_id") @db.Uuid
+  retailPointId       String                  @map("retail_point_id") @db.Uuid
+  status              RetailPointParcelStatus @default(EXPECTED)
+  receivedAt          DateTime?               @map("received_at")
+  readyAt             DateTime?               @map("ready_at")
+  holdUntil           DateTime?               @map("hold_until")
+  /// HMAC of the 6-digit collection code. The code itself is never stored.
+  otpHash             String?                 @map("otp_hash")
+  otpExpiresAt        DateTime?               @map("otp_expires_at")
+  otpAttempts         Int                     @default(0) @map("otp_attempts")
+  lockedUntil         DateTime?               @map("locked_until")
+  remindersSent       Int[]                   @default([]) @map("reminders_sent")
+  holdExpiredNoticeAt DateTime?               @map("hold_expired_notice_at")
+  collectedAt         DateTime?               @map("collected_at")
+  collectedById       String?                 @map("collected_by_id") @db.Uuid
+  returnedAt          DateTime?               @map("returned_at")
+  returnedById        String?                 @map("returned_by_id") @db.Uuid
+  createdAt           DateTime                @default(now()) @map("created_at")
+  updatedAt           DateTime                @updatedAt @map("updated_at")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  retailPoint RetailPoint @relation(fields: [retailPointId], references: [id], onDelete: Restrict)
+
+  @@index([retailPointId, status])
+  @@index([status, holdUntil])
+  @@map("retail_point_parcels")
+}
+
+enum RetailPointFeeType {
+  COLLECTION
+  RETURN
+}
+
+/// What a Retail Point earns: one row per collection and per return (amount taken from settings when recorded).
+model RetailPointFee {
+  id              String             @id @default(uuid()) @db.Uuid
+  retailPointId   String             @map("retail_point_id") @db.Uuid
+  vendorOrderId   String?            @map("vendor_order_id") @db.Uuid
+  returnRequestId String?            @map("return_request_id") @db.Uuid
+  type            RetailPointFeeType
+  amount          Decimal            @db.Decimal(12, 2)
+  /// Part of the fee taken back because the goods were returned and refunded (Module 4A).
+  reversedAmount  Decimal            @default(0) @map("reversed_amount") @db.Decimal(12, 2)
+  createdById     String?            @map("created_by_id") @db.Uuid
+  createdAt       DateTime           @default(now()) @map("created_at")
+
+  retailPoint RetailPoint @relation(fields: [retailPointId], references: [id], onDelete: Restrict)
+
+  @@index([retailPointId, createdAt])
+  @@map("retail_point_fees")
+}
+
+enum ReturnKind {
+  CUSTOMER
+  UNCOLLECTED
+  FAILED_DELIVERY
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+enum ReturnReason {
+  CHANGE_OF_MIND
+  FAULTY
+  WRONG_ITEM
+  DAMAGED_ON_ARRIVAL
+  OTHER
+}
+
+enum ReturnMethod {
+  PICKUP
+  RETAIL_POINT_DROP_OFF
+}
+
+enum ReturnOutcome {
+  RESTOCK
+  DAMAGED
+}
+
+/// A parcel (or part of one) coming back to Martify. Refunds are not done here: see refund_status and logistics/hooks.ts (Module 4).
+model ReturnRequest {
+  id                   String        @id @default(uuid()) @db.Uuid
+  /// e.g. RET-26-000001
+  reference            String        @unique
+  orderId              String        @map("order_id") @db.Uuid
+  vendorOrderId        String        @map("vendor_order_id") @db.Uuid
+  kind                 ReturnKind    @default(CUSTOMER)
+  status               ReturnStatus  @default(REQUESTED)
+  reason               ReturnReason?
+  /// Which window it was approved under: CHANGE_OF_MIND (days) or FAULTY (months).
+  window               String?
+  details              String?
+  method               ReturnMethod?
+  dropOffRetailPointId String?       @map("drop_off_retail_point_id") @db.Uuid
+  pickupAddress        Json?         @map("pickup_address")
+  warehouseId          String?       @map("warehouse_id") @db.Uuid
+  decisionNote         String?       @map("decision_note")
+  requestedById        String?       @map("requested_by_id") @db.Uuid
+  decidedById          String?       @map("decided_by_id") @db.Uuid
+  receivedById         String?       @map("received_by_id") @db.Uuid
+  requestedAt          DateTime      @default(now()) @map("requested_at")
+  decidedAt            DateTime?     @map("decided_at")
+  inTransitAt          DateTime?     @map("in_transit_at")
+  receivedAt           DateTime?     @map("received_at")
+  /// NOT_STARTED | PENDING_MODULE_4 (waiting for the refund work) | NOT_REQUIRED
+  refundStatus         String        @default("NOT_STARTED") @map("refund_status")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder  @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  items       ReturnItem[]
+  refund      Refund?
+
+  @@index([status])
+  @@index([vendorOrderId])
+  @@map("return_requests")
+}
+
+model ReturnItem {
+  id          String         @id @default(uuid()) @db.Uuid
+  returnId    String         @map("return_id") @db.Uuid
+  orderItemId String         @map("order_item_id") @db.Uuid
+  quantity    Int
+  receivedQty Int            @default(0) @map("received_qty")
+  outcome     ReturnOutcome?
+  outcomeNote String?        @map("outcome_note")
+
+  returnRequest ReturnRequest @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  orderItem     OrderItem     @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@index([returnId])
+  @@map("return_items")
+}
+
+// ═══════════════════════════════════════════════════════════ Module 4A: money
+
+enum WalletType {
+  CUSTOMER
+  VENDOR
+  RETAIL_POINT
+  DELIVERY_PARTNER
+  MARTIFY
+}
+
+enum LedgerBucket {
+  AVAILABLE
+  PENDING
+  RESERVED
+}
+
+/// One wallet per owner. The three balances are kept in step with the ledger lines in the same transaction
+/// and are checked against them by the reconciliation.
+model Wallet {
+  id         String     @id @default(uuid()) @db.Uuid
+  type       WalletType
+  /// Customer, vendor, Retail Point or delivery partner id (empty for the Martify wallet).
+  ownerId    String?    @map("owner_id") @db.Uuid
+  /// Unique key such as CUSTOMER:<id> or MARTIFY:MAIN.
+  ownerKey   String     @unique @map("owner_key")
+  available  Decimal    @default(0) @db.Decimal(14, 2)
+  pending    Decimal    @default(0) @db.Decimal(14, 2)
+  reserved   Decimal    @default(0) @db.Decimal(14, 2)
+  /// Customer wallets: how much of everything ever added came from top-ups (cannot be transferred or refunded).
+  topUpTotal Decimal    @default(0) @map("top_up_total") @db.Decimal(14, 2)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  lines LedgerLine[]
+
+  @@index([type])
+  @@map("wallets")
+}
+
+/// Append-only (a database trigger refuses updates and deletes). Mistakes are fixed with a reversing posting.
+model LedgerPosting {
+  id            String   @id @default(uuid()) @db.Uuid
+  /// Unique per business event, so replaying an event never posts twice.
+  reference     String   @unique
+  kind          String
+  description   String
+  sourceType    String   @map("source_type")
+  sourceId      String?  @map("source_id")
+  orderId       String?  @map("order_id") @db.Uuid
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdByRole String   @default("SYSTEM") @map("created_by_role")
+  reversesId    String?  @unique @map("reverses_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  lines LedgerLine[]
+
+  @@index([sourceType, sourceId])
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("ledger_postings")
+}
+
+model LedgerLine {
+  id            String        @id @default(uuid()) @db.Uuid
+  postingId     String        @map("posting_id") @db.Uuid
+  walletId      String?       @map("wallet_id") @db.Uuid
+  bucket        LedgerBucket?
+  /// PAYFAST or BANK: money outside the wallets. Exactly one of wallet or external is set.
+  external      String?
+  /// DEBIT takes money out of the account, CREDIT puts money into it.
+  direction     String
+  amount        Decimal       @db.Decimal(14, 2)
+  memo          String?
+  vendorOrderId String?       @map("vendor_order_id") @db.Uuid
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  posting     LedgerPosting @relation(fields: [postingId], references: [id], onDelete: Restrict)
+  wallet      Wallet?       @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  vendorOrder VendorOrder?  @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+
+  @@index([walletId, bucket, createdAt])
+  @@index([postingId])
+  @@index([vendorOrderId])
+  @@map("ledger_lines")
+}
+
+/// Commission rate for a category and/or vendor from a date on. Old rules stay (effectiveTo is filled in) so history is kept.
+model CommissionRule {
+  id            String    @id @default(uuid()) @db.Uuid
+  /// Top-level category (empty = every category).
+  categoryId    String?   @map("category_id") @db.Uuid
+  /// Vendor this rule is for (empty = every vendor).
+  vendorId      String?   @map("vendor_id") @db.Uuid
+  ratePct       Decimal   @map("rate_pct") @db.Decimal(5, 2)
+  effectiveFrom DateTime  @map("effective_from")
+  effectiveTo   DateTime? @map("effective_to")
+  note          String?
+  createdById   String?   @map("created_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  vendor   Vendor?   @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@index([categoryId, vendorId, effectiveFrom])
+  @@map("commission_rules")
+}
+
+/// Commission earned on a delivered item (or taken back on a refund, with a negative amount). Explains itself.
+model CommissionEntry {
+  id               String   @id @default(uuid()) @db.Uuid
+  /// SALE or REVERSAL.
+  kind             String
+  orderId          String   @map("order_id") @db.Uuid
+  vendorOrderId    String   @map("vendor_order_id") @db.Uuid
+  vendorId         String   @map("vendor_id") @db.Uuid
+  orderItemId      String   @map("order_item_id") @db.Uuid
+  refundId         String?  @map("refund_id") @db.Uuid
+  ruleId           String?  @map("rule_id") @db.Uuid
+  /// Words: "Electronics rule from 1 Jan 2026", "Vendor rule", "Default rate".
+  ruleLabel        String   @map("rule_label")
+  quantity         Int
+  ratePct          Decimal  @map("rate_pct") @db.Decimal(5, 2)
+  /// The amount the rate was applied to (VAT included).
+  baseAmount       Decimal  @map("base_amount") @db.Decimal(12, 2)
+  /// Commission including VAT; negative for a reversal.
+  commissionAmount Decimal  @map("commission_amount") @db.Decimal(12, 2)
+  /// VAT inside the commission (0 while Martify is not VAT registered).
+  commissionVat    Decimal  @default(0) @map("commission_vat") @db.Decimal(12, 2)
+  /// VAT inside the sale, for VAT-registered vendors.
+  salesVat         Decimal  @default(0) @map("sales_vat") @db.Decimal(12, 2)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  orderItem   OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Restrict)
+
+  @@unique([orderItemId, kind, refundId])
+  @@index([vendorId, createdAt])
+  @@map("commission_entries")
+}
+
+enum PayoutRunStatus {
+  DRAFT
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum SettlementStatus {
+  CREATED
+  APPROVED
+  PAID
+  CARRIED_OVER
+  ON_HOLD
+}
+
+model PayoutRun {
+  id           String          @id @default(uuid()) @db.Uuid
+  /// e.g. PO-26-000001
+  reference    String          @unique
+  status       PayoutRunStatus @default(DRAFT)
+  /// Orders delivered on or before this time are included.
+  cutoffAt     DateTime        @map("cutoff_at")
+  createdById  String?         @map("created_by_id") @db.Uuid
+  approvedById String?         @map("approved_by_id") @db.Uuid
+  approvedAt   DateTime?       @map("approved_at")
+  paidAt       DateTime?       @map("paid_at")
+  createdAt    DateTime        @default(now()) @map("created_at")
+
+  settlements Settlement[]
+
+  @@index([status, createdAt])
+  @@map("payout_runs")
+}
+
+model Settlement {
+  id               String           @id @default(uuid()) @db.Uuid
+  /// e.g. STL-26-000001
+  reference        String           @unique
+  runId            String           @map("run_id") @db.Uuid
+  vendorId         String           @map("vendor_id") @db.Uuid
+  status           SettlementStatus @default(CREATED)
+  /// Sales paid out (vendor share after commission), refunds taken back and other changes. netAmount is the sum.
+  salesAmount      Decimal          @default(0) @map("sales_amount") @db.Decimal(14, 2)
+  commissionAmount Decimal          @default(0) @map("commission_amount") @db.Decimal(14, 2)
+  commissionVat    Decimal          @default(0) @map("commission_vat") @db.Decimal(14, 2)
+  salesVat         Decimal          @default(0) @map("sales_vat") @db.Decimal(14, 2)
+  refundAmount     Decimal          @default(0) @map("refund_amount") @db.Decimal(14, 2)
+  otherAmount      Decimal          @default(0) @map("other_amount") @db.Decimal(14, 2)
+  netAmount        Decimal          @default(0) @map("net_amount") @db.Decimal(14, 2)
+  vatRegistered    Boolean          @default(false) @map("vat_registered")
+  bankVerified     Boolean          @default(false) @map("bank_verified")
+  /// Why nothing is paid this week (below the minimum, bank not verified).
+  note             String?
+  paidReference    String?          @map("paid_reference")
+  paidAt           DateTime?        @map("paid_at")
+  paidById         String?          @map("paid_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  run    PayoutRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
+  vendor Vendor           @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  lines  SettlementLine[]
+
+  @@unique([runId, vendorId])
+  @@index([vendorId, createdAt])
+  @@map("settlements")
+}
+
+model SettlementLine {
+  id            String  @id @default(uuid()) @db.Uuid
+  settlementId  String  @map("settlement_id") @db.Uuid
+  vendorOrderId String? @map("vendor_order_id") @db.Uuid
+  /// SALE, REFUND or OTHER.
+  kind          String
+  description   String
+  amount        Decimal @db.Decimal(14, 2)
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@index([settlementId])
+  @@index([vendorOrderId])
+  @@map("settlement_lines")
+}
+
+enum TopUpStatus {
+  PENDING
+  COMPLETE
+  FAILED
+  CANCELLED
+}
+
+/// A wallet top-up through PayFast. The money is non-transferable and non-refundable.
+model WalletTopUp {
+  id                String      @id @default(uuid()) @db.Uuid
+  customerId        String      @map("customer_id") @db.Uuid
+  reference         String      @unique
+  mode              String
+  amount            Decimal     @db.Decimal(12, 2)
+  feeAmount         Decimal?    @map("fee_amount") @db.Decimal(12, 2)
+  status            TopUpStatus @default(PENDING)
+  providerPaymentId String?     @unique @map("provider_payment_id")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  completedAt       DateTime?   @map("completed_at")
+
+  @@index([customerId, createdAt])
+  @@map("wallet_top_ups")
+}
+
+enum DisputeStatus {
+  OPEN
+  REFUNDED
+  PARTIALLY_REFUNDED
+  REJECTED
+}
+
+/// A support ticket about an order that needs a money decision.
+model Dispute {
+  id            String        @id @default(uuid()) @db.Uuid
+  ticketId      String        @unique @map("ticket_id") @db.Uuid
+  orderId       String        @map("order_id") @db.Uuid
+  vendorOrderId String?       @map("vendor_order_id") @db.Uuid
+  status        DisputeStatus @default(OPEN)
+  decisionNote  String?       @map("decision_note")
+  refundId      String?       @map("refund_id") @db.Uuid
+  decidedById   String?       @map("decided_by_id") @db.Uuid
+  decidedAt     DateTime?     @map("decided_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  @@index([status])
+  @@map("disputes")
+}
+
+/// The result of each reconciliation check (nightly job or run by finance staff).
+model ReconciliationRun {
+  id              String   @id @default(uuid()) @db.Uuid
+  ok              Boolean
+  /// Largest difference found, in cents (0 when everything agrees).
+  differenceCents BigInt   @default(0) @map("difference_cents")
+  details         Json
+  ranById         String?  @map("ran_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("reconciliation_runs")
+}
+
+// ───────────────────────────── Module 4B: retention, integrations, API clients
+
+/// One run of the never-used-accounts clean-up (also a dry run). Holds what was found and removed, with masked emails.
+model RetentionRun {
+  id        String   @id @default(uuid()) @db.Uuid
+  job       String
+  dryRun    Boolean  @map("dry_run")
+  cutoff    DateTime
+  found     Int
+  removed   Int
+  /// [{ userId, email (masked), createdAt, action: "would_remove" | "removed" | "kept", why? }]
+  items     Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([job, createdAt])
+  @@map("retention_runs")
+}
+
+/// A key for one of Martify's own devices or systems. Only a hash is stored; the key is shown once when it is made.
+model ApiClient {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  /// First characters of the key, safe to show (mfy_ab12cd34).
+  prefix      String    @unique
+  keyHash     String    @unique @map("key_hash")
+  scopes      String[]
+  createdById String?   @map("created_by_id") @db.Uuid
+  lastUsedAt  DateTime? @map("last_used_at")
+  revokedAt   DateTime? @map("revoked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@map("api_clients")
+}
+
+/// Everything that came in from, or went out to, a connected service (PayFast, Shipday, email, SMS): what, when, and what happened.
+model IntegrationLog {
+  id            String    @id @default(uuid()) @db.Uuid
+  provider      String
+  /// IN (a webhook or notification we received) or OUT (a call we made).
+  direction     String
+  event         String
+  /// RECEIVED | PROCESSED | IGNORED | REJECTED | FAILED
+  status        String
+  /// Order, payment or tracking number the event is about.
+  reference     String?
+  /// What the sender told us, with secrets and tokens removed.
+  payload       Json?
+  detail        String?
+  attempts      Int       @default(1)
+  lastAttemptAt DateTime? @map("last_attempt_at")
+  retriedById   String?   @map("retried_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([provider, createdAt])
+  @@index([status, createdAt])
+  @@index([reference])
+  @@map("integration_logs")
 }
