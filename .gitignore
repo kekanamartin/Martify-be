@@ -1,14 +1,48 @@
+# Dependencies and build output
 node_modules/
 dist/
-.env
-.env.test
-.local-pg/
-.test-pg/
-storage/
 coverage/
-*.log
 
+# Environment files: only the example is committed
+.env
+.env.*
+!.env.example
+
+# Local data (never commit): local database, test database, uploads, backups, restore test copies
+.local-pg/
 .local-pg-old/
-
+.test-pg/
+.test-storage/
+storage/
 backups/
 restore-files/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Archives and dumps (transfer tarballs, backups)
+*.tgz
+*.zip
+*.dump
+
+# Scratch files
+.tmp-*
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.sw?
+
+# Local credential or key files
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+credentials.json
+service-account*.json
+id_rsa*
