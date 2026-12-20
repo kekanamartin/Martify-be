@@ -6,7 +6,7 @@
  */
 export interface SettingDef {
   key: string;
-  group: 'commission' | 'retail_point' | 'delivery' | 'warehouse' | 'payout' | 'returns' | 'wallet' | 'tax' | 'retention' | 'catalogue' | 'website';
+  group: 'commission' | 'retail_point' | 'delivery' | 'warehouse' | 'payout' | 'returns' | 'wallet' | 'tax' | 'retention' | 'catalogue' | 'website' | 'checkout' | 'promotions' | 'support';
   label: string;
   description?: string;
   type: 'number' | 'percent' | 'money' | 'boolean' | 'json' | 'text';
@@ -43,6 +43,10 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'retail_point.hold_days', group: 'retail_point', label: 'Days a parcel waits for collection', type: 'number', value: 7, isPublic: true },
   { key: 'retail_point.reminder_days', group: 'retail_point', label: 'Collection reminder days', type: 'json', value: [1, 4, 6] },
 
+  {
+    key: 'delivery.fee_mode', group: 'delivery', label: 'How the delivery fee is charged', type: 'text', isPublic: true, value: 'per_order',
+    description: '"per_order": one fee for the whole checkout, from the total weight (shared between the vendor parcels by weight). "per_vendor": one fee for each vendor parcel.',
+  },
   { key: 'delivery.free_threshold', group: 'delivery', label: 'Free delivery above (R)', type: 'money', value: 1000, isPublic: true },
   {
     key: 'delivery.weight_bands', group: 'delivery', label: 'Delivery fee by weight (placeholder until the Shipday price list)', type: 'json', isPublic: true,
@@ -73,9 +77,23 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'wallet.part_payment_enabled', group: 'wallet', label: 'Part-payment with wallet credit allowed', type: 'boolean', value: true, isPublic: true },
 
   { key: 'tax.vat_rate', group: 'tax', label: 'VAT rate (%)', type: 'percent', value: 15, isPublic: true },
+  { key: 'tax.martify_vat_registered', group: 'tax', label: 'Martify is VAT registered (VAT on delivery fees)', description: 'Off until Martify’s VAT number is confirmed. When on, delivery fees include VAT.', type: 'boolean', value: false, isPublic: true },
+  { key: 'tax.invoice_seller_note', group: 'tax', label: 'Agent wording on invoices', type: 'text', value: 'Sold by the vendor named above. Martify (Pty) Ltd [registration and VAT number to be confirmed] acts as agent and collects payment on the vendor’s behalf.' },
+
+  { key: 'checkout.reservation_minutes', group: 'checkout', label: 'Minutes stock is held for an unpaid order', description: 'After this time an unpaid order is cancelled and its stock goes back on sale.', type: 'number', value: 30, isPublic: true },
+  { key: 'checkout.max_quantity_per_line', group: 'checkout', label: 'Largest quantity of one product per order', type: 'number', value: 20, isPublic: true },
+  { key: 'checkout.cooling_off_days', group: 'checkout', label: 'Cooling-off period shown at checkout (days)', description: 'Electronic Communications and Transactions Act, section 44.', type: 'number', value: 7, isPublic: true },
+
+  { key: 'promotions.coupon_max_percent', group: 'promotions', label: 'Largest percentage a coupon may give (%)', type: 'percent', value: 50 },
+  { key: 'promotions.coupon_max_fixed', group: 'promotions', label: 'Largest fixed coupon amount (R)', type: 'money', value: 1000 },
+  { key: 'promotions.coupon_max_per_customer', group: 'promotions', label: 'Highest per-customer use limit a coupon may have', type: 'number', value: 10 },
+  { key: 'promotions.max_promo_discount_percent', group: 'promotions', label: 'Largest promotion discount off the normal price (%)', type: 'percent', value: 80 },
+
+  { key: 'support.ticket_categories', group: 'support', label: 'Support ticket categories', type: 'json', isPublic: true, value: ['Order and delivery', 'Payment', 'Returns and refunds', 'Product question', 'Account', 'Other'] },
 
   { key: 'retention.unused_account_months', group: 'retention', label: 'Delete never-used accounts after (months)', type: 'number', value: 6 },
   { key: 'retention.financial_records_years', group: 'retention', label: 'Keep order and financial records for (years)', type: 'number', value: 5 },
+  { key: 'retention.deletion_grace_days', group: 'retention', label: 'Days before a delete-my-account request is carried out', description: 'The customer can cancel the request during this time.', type: 'number', value: 7, isPublic: true },
 
   { key: 'catalogue.product_approval_required', group: 'catalogue', label: 'New products need admin approval before going live', type: 'boolean', value: true },
   { key: 'catalogue.new_arrival_days', group: 'catalogue', label: 'Products count as new arrivals for (days)', type: 'number', value: 30, isPublic: true },

@@ -34,6 +34,17 @@ const schema = z.object({
   RUN_WORKER_IN_API: bool.default(true),
   SHIPDAY_API_KEY: z.string().optional(),
   DEV_OUTBOX: bool.default(false),
+  // Public base URL of this API (PayFast posts its ITN to API_PUBLIC_URL/api/v1/payments/payfast/itn).
+  API_PUBLIC_URL: z.string().url().default('http://localhost:4000'),
+  // PayFast: "mock" (no PayFast account needed, local only), "sandbox" or "live".
+  PAYFAST_MODE: z.enum(['mock', 'sandbox', 'live']).default('mock'),
+  PAYFAST_MERCHANT_ID: z.string().default(''),
+  PAYFAST_MERCHANT_KEY: z.string().default(''),
+  PAYFAST_PASSPHRASE: z.string().default(''),
+  // Comma-separated host names whose IP addresses may send ITNs (PayFast's published list by default).
+  PAYFAST_VALID_HOSTS: z.string().default('www.payfast.co.za,sandbox.payfast.co.za,w1w.payfast.co.za,w2w.payfast.co.za'),
+  // Development-only ITN simulator and mock payment page (/api/v1/dev/payfast/*). Refused in production.
+  PAYFAST_SIMULATOR: bool.default(false),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -49,6 +60,15 @@ export const isTest = env.NODE_ENV === 'test';
 
 if (isProd && env.DEV_OUTBOX) {
   throw new Error('DEV_OUTBOX must be false in production');
+}
+if (isProd && env.PAYFAST_SIMULATOR) {
+  throw new Error('PAYFAST_SIMULATOR must be false in production');
+}
+if (isProd && env.PAYFAST_MODE === 'mock') {
+  throw new Error('PAYFAST_MODE=mock is not allowed in production');
+}
+if (env.PAYFAST_MODE !== 'mock' && (!env.PAYFAST_MERCHANT_ID || !env.PAYFAST_MERCHANT_KEY)) {
+  throw new Error('PAYFAST_MERCHANT_ID and PAYFAST_MERCHANT_KEY are required when PAYFAST_MODE is sandbox or live');
 }
 if (isProd && /^0+$/.test(env.DATA_ENCRYPTION_KEY)) {
   throw new Error('Set a real DATA_ENCRYPTION_KEY in production');

@@ -1,0 +1,32 @@
+# Martify API: typecheck, tests (throwaway embedded PostgreSQL on localhost) and Docker build.
+# No secrets are needed: tests use mock mail, mock PayFast and their own local database.
+name: backend-ci
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - name: Typecheck
+        run: npx tsc -p tsconfig.build.json --noEmit
+      - name: Tests
+        run: npm test
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image (not pushed)
+        run: docker build -t martify-api:ci .

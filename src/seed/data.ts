@@ -57,6 +57,9 @@ export const USERS: SeedUser[] = [
   { key: 'vendorSuspended', email: 'vendor.tanner@martify.test', firstName: 'Kabelo', lastName: 'Dlamini', mobile: '+27820000009', role: 'VENDOR' },
   { key: 'driver', email: 'driver@martify.test', firstName: 'Musa', lastName: 'Driver', mobile: '+27820000010', role: 'DELIVERY_PARTNER' },
   { key: 'customer', email: 'customer@martify.test', firstName: 'Claire', lastName: 'Bennett', mobile: '+27820000011', role: 'CUSTOMER' },
+  // Module 2: two more approved vendors, so a cart with three vendors can be tested.
+  { key: 'vendorKaroo', email: 'vendor.karoo@martify.test', firstName: 'Zanele', lastName: 'Khumalo', mobile: '+27820000012', role: 'VENDOR' },
+  { key: 'vendorCoastal', email: 'vendor.coastal@martify.test', firstName: 'Riaan', lastName: 'Naidoo', mobile: '+27820000013', role: 'VENDOR' },
 ];
 
 export interface SeedVendor {
@@ -96,6 +99,20 @@ export const VENDORS: SeedVendor[] = [
     status: 'SUSPENDED', statusReason: 'Proof of address expired. Upload a new document to reopen the store.', city: 'Johannesburg', province: 'Gauteng', vatRegistered: false, bankVerified: true, featured: false,
     tagline: 'Full-grain leather, stitched in Maboneng.', about: 'Market totes, wallets and belts from full-grain South African leather.', cover: '/images/interest_fashion.jpg', mainCategory: 'fashion-and-accessories',
   },
+  {
+    // Not VAT registered: its invoices show no VAT.
+    ownerKey: 'vendorKaroo', slug: 'karoo-craft-co', businessName: 'Karoo Craft Co.', registeredName: 'Karoo Craft Co CC', registrationNumber: '2022/301877/23',
+    status: 'APPROVED', city: 'Stellenbosch', province: 'Western Cape', vatRegistered: false, bankVerified: true, featured: false,
+    tagline: 'Outdoor and home goods made in the Western Cape.', about: 'A small workshop making braai gear, garden tools and linens for South African homes.',
+    cover: '/images/interest_home_living.jpg', mainCategory: 'garden-and-outdoor',
+  },
+  {
+    // VAT registered, with stock in the Gauteng and KwaZulu-Natal warehouses.
+    ownerKey: 'vendorCoastal', slug: 'coastal-office-supply', businessName: 'Coastal Office Supply', registeredName: 'Coastal Office Supply (Pty) Ltd', registrationNumber: '2018/224510/07',
+    status: 'APPROVED', city: 'Durban', province: 'KwaZulu-Natal', vatRegistered: true, vatNumber: '4730112458', bankVerified: true, featured: false,
+    tagline: 'Office, packaging and cleaning supplies from Durban.', about: 'Stationery, packaging and cleaning stock for homes and small businesses, shipped from our warehouses.',
+    cover: '/images/hero_marketplace.jpg', mainCategory: 'office-supplies',
+  },
 ];
 
 export interface SeedProduct {
@@ -126,6 +143,8 @@ export interface SeedProduct {
   specs: [string, string][];
   variants?: { name: string; options: string[] };
   warehouseStock?: number;
+  /** Extra stock in the KwaZulu-Natal warehouse. */
+  kznStock?: number;
 }
 
 export const PRODUCTS: SeedProduct[] = [
@@ -150,4 +169,43 @@ export const PRODUCTS: SeedProduct[] = [
   { vendor: 'tanner-and-oak', slug: 'full-grain-market-tote', name: 'Full-Grain Market Tote', category: 'bags', brand: 'Tanner & Oak', sku: 'TO-TOT-FGM', barcode: '6009801234707', price: 2599, stock: 14, sold: 330, rating: 4.7, reviews: 48, weightKg: 0.9, dims: [42, 36, 6], sizeBand: 'SMALL', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 50, images: ['/images/prod_tote.jpg'], description: 'A full-grain leather market tote, hand stitched in Maboneng, with an inside zip pocket and brass hardware.', highlights: ['Full-grain leather', 'Hand stitched'], specs: [['Size', '42 × 36 cm']] },
   { vendor: 'tanner-and-oak', slug: 'cashmere-blend-scarf', name: 'Cashmere Blend Scarf', category: 'scarves', brand: 'Tanner & Oak', sku: 'TO-SCF-CSH', barcode: '6009801234714', price: 1099, discountPrice: 899, stock: 33, sold: 95, rating: 4.5, reviews: 29, weightKg: 0.3, dims: [25, 20, 4], sizeBand: 'SMALL', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 35, images: ['/images/interest_fashion.jpg'], description: 'A soft cashmere and merino blend scarf in a generous 190 cm length with fringed ends.', highlights: ['Cashmere and merino', '190 × 35 cm'], specs: [['Material', '30% cashmere, 70% merino']] },
   { vendor: 'tanner-and-oak', slug: 'leather-bifold-wallet', name: 'Leather Bifold Wallet', category: 'wallets', brand: 'Tanner & Oak', sku: 'TO-WAL-BIF', price: 699, stock: 40, sold: 180, rating: 4.6, reviews: 33, weightKg: 0.2, dims: [12, 10, 2], sizeBand: 'SMALL', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 28, images: ['/images/prod_tote.jpg'], description: 'A slim full-grain leather bifold wallet with six card slots and a note compartment.', highlights: ['Six card slots', 'Full-grain leather'], specs: [] },
+  // Karoo Craft Co. (approved, not VAT registered, ships itself)
+  { vendor: 'karoo-craft-co', slug: 'cast-iron-potjie-pot-no3', name: 'Cast Iron Potjie Pot No. 3', category: 'braai', brand: 'Karoo Craft', sku: 'KCC-POT-NO3', price: 899, stock: 12, sold: 75, rating: 4.8, reviews: 21, weightKg: 7.5, dims: [35, 35, 30], sizeBand: 'MEDIUM', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 40, images: ['/images/interest_kitchen.jpg'], description: 'A three-legged cast iron potjie pot (7.7 litres), pre-seasoned and ready for the fire.', highlights: ['7.7 litres', 'Pre-seasoned'], specs: [['Capacity', '7.7 L']] },
+  { vendor: 'karoo-craft-co', slug: 'rooibos-linen-tea-towels-3', name: 'Rooibos Linen Tea Towels (Set of 3)', category: 'textiles', brand: 'Karoo Craft', sku: 'KCC-TWL-RB3', price: 289, stock: 40, sold: 130, rating: 4.6, reviews: 18, weightKg: 0.4, dims: [25, 20, 3], sizeBand: 'SMALL', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 22, images: ['/images/deal_linen_throw.jpg'], description: 'Three stonewashed linen tea towels in rooibos red, sand and charcoal.', highlights: ['Pure linen', 'Set of three'], specs: [['Size', '50 × 70 cm']] },
+  { vendor: 'karoo-craft-co', slug: 'hardwood-garden-trowel', name: 'Hardwood Garden Trowel', category: 'hand-tools', brand: 'Karoo Craft', sku: 'KCC-TRW-HWD', price: 199, stock: 3, sold: 44, rating: 4.5, reviews: 9, weightKg: 0.5, dims: [32, 9, 5], sizeBand: 'SMALL', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 12, images: ['/images/hero_marketplace.jpg'], description: 'A forged steel trowel with a sanded hardwood handle. Only a few left, handy for testing low stock.', highlights: ['Forged steel', 'Hardwood handle'], specs: [] },
+  // Coastal Office Supply (approved, VAT registered, Martify warehouse stock)
+  { vendor: 'coastal-office-supply', slug: 'a4-copy-paper-box-5-reams', name: 'A4 Copy Paper (Box of 5 Reams)', category: 'office-supplies', brand: 'Coastal', sku: 'COS-PAP-A45', price: 449, stock: 0, warehouseStock: 30, kznStock: 50, sold: 520, rating: 4.7, reviews: 61, weightKg: 12.5, dims: [43, 30, 22], sizeBand: 'MEDIUM', fulfilment: 'WAREHOUSE', status: 'PUBLISHED', daysAgo: 30, images: ['/images/hero_marketplace.jpg'], description: 'Five reams of 80 g/m² white A4 copy paper, 2 500 sheets in all.', highlights: ['80 g/m²', '2 500 sheets'], specs: [['Sheets', '2 500']] },
+  { vendor: 'coastal-office-supply', slug: 'packing-tape-6-rolls', name: 'Clear Packing Tape (6 Rolls)', category: 'boxes', brand: 'Coastal', sku: 'COS-TAP-6RL', price: 159, stock: 0, warehouseStock: 2, kznStock: 0, sold: 300, rating: 4.4, reviews: 25, weightKg: 1.2, dims: [20, 15, 10], sizeBand: 'SMALL', fulfilment: 'WAREHOUSE', status: 'PUBLISHED', daysAgo: 18, images: ['/images/hero_marketplace.jpg'], description: 'Six rolls of 48 mm × 66 m clear packing tape. Only two in stock, handy for testing overselling.', highlights: ['48 mm × 66 m', 'Six rolls'], specs: [] },
+  { vendor: 'coastal-office-supply', slug: 'mop-and-bucket-set', name: 'Spin Mop and Bucket Set', category: 'cleaning-kits', brand: 'Coastal', sku: 'COS-MOP-SPN', price: 549, discountPrice: 479, stock: 15, sold: 90, rating: 4.3, reviews: 14, weightKg: 3.8, dims: [50, 30, 30], sizeBand: 'MEDIUM', fulfilment: 'VENDOR', status: 'PUBLISHED', daysAgo: 9, images: ['/images/interest_home_living.jpg'], description: 'A spin mop with two microfibre heads and a 10-litre bucket with a foot pedal.', highlights: ['Two mop heads', '10 L bucket'], specs: [] },
+];
+
+/** Basic Retail Point records (test locations only). */
+export const RETAIL_POINTS = [
+  { code: 'RP-GP-0001', name: 'Rosebank Corner Store (test location)', province: 'GP', city: 'Johannesburg', suburb: 'Rosebank', address: '[test location] 1 Tyrwhitt Avenue', postalCode: '2196', phone: '+27110000001', openingHours: 'Mon to Fri 08:00 to 18:00, Sat 08:00 to 13:00', latitude: -26.1457, longitude: 28.0436 },
+  { code: 'RP-GP-0002', name: 'Midrand Spaza and Parcel Point (test location)', province: 'GP', city: 'Midrand', suburb: 'Halfway House', address: '[test location] 5 New Road', postalCode: '1685', phone: '+27110000002', openingHours: 'Mon to Sat 07:00 to 19:00', latitude: -25.9992, longitude: 28.1263 },
+  { code: 'RP-KZN-0001', name: 'Umhlanga Pharmacy Counter (test location)', province: 'KZN', city: 'Durban', suburb: 'Umhlanga', address: '[test location] 10 Lighthouse Road', postalCode: '4319', phone: '+27310000001', openingHours: 'Mon to Fri 08:30 to 17:30', latitude: -29.7262, longitude: 31.0849 },
+  { code: 'RP-WC-0001', name: 'Observatory Book Exchange (test location)', province: 'WC', city: 'Cape Town', suburb: 'Observatory', address: '[test location] 80 Lower Main Road', postalCode: '7925', phone: '+27210000001', openingHours: 'Mon to Sat 09:00 to 17:00', latitude: -33.9386, longitude: 18.4715 },
+  { code: 'RP-FS-0001', name: 'Bloemfontein Central Kiosk (test location, closed)', province: 'FS', city: 'Bloemfontein', suburb: 'Westdene', address: '[test location] 2 Zastron Street', postalCode: '9301', phone: '+27510000001', openingHours: 'Closed for testing', latitude: null, longitude: null, active: false },
+];
+
+/** Extra delivery addresses for the test customer (the first, Home, is created with the account). */
+export const CUSTOMER_ADDRESSES = [
+  { label: 'Work', recipient: 'Claire Bennett', phone: '+27820000011', line1: '[test] 140 West Street', line2: 'Floor 3', suburb: 'Sandton', city: 'Johannesburg', province: 'Gauteng', postalCode: '2196' },
+  { label: 'Parents', recipient: 'Margaret Bennett', phone: '+27820000099', line1: '[test] 7 Marine Parade', suburb: 'North Beach', city: 'Durban', province: 'KwaZulu-Natal', postalCode: '4001' },
+];
+
+/** Sample coupons. Dates are relative to the day the seed runs. */
+export const COUPONS = [
+  { code: 'WELCOME10', description: '10% off your first order (Martify pays)', type: 'PERCENTAGE' as const, value: 10, maxDiscount: 200, minSpend: 300, perCustomerLimit: 1, usageLimit: 1000, fundedBy: 'MARTIFY' as const, startDays: -1, endDays: 365 },
+  { code: 'SAVE50', description: 'R50 off orders over R500', type: 'FIXED' as const, value: 50, minSpend: 500, perCustomerLimit: 3, usageLimit: 100, fundedBy: 'MARTIFY' as const, startDays: -1, endDays: 90 },
+  { code: 'UBUNTU15', description: '15% off Ubuntu Home & Tech items (vendor pays)', type: 'PERCENTAGE' as const, value: 15, maxDiscount: 500, minSpend: 0, perCustomerLimit: 2, usageLimit: null, fundedBy: 'VENDOR' as const, vendor: 'ubuntu-home-and-tech', startDays: -1, endDays: 60 },
+  { code: 'KAROO20', description: '20% off Karoo Craft Co. items (cost shared 50/50)', type: 'PERCENTAGE' as const, value: 20, maxDiscount: 300, minSpend: 200, perCustomerLimit: 1, usageLimit: 50, fundedBy: 'SHARED' as const, vendorSharePct: 50, vendor: 'karoo-craft-co', startDays: -1, endDays: 60 },
+  { code: 'EXPIRED5', description: 'Expired coupon for testing', type: 'FIXED' as const, value: 5, minSpend: 0, perCustomerLimit: null, usageLimit: null, fundedBy: 'MARTIFY' as const, startDays: -30, endDays: -1 },
+];
+
+/** Active promotions, one of each type. Hours are relative to the time the seed runs. */
+export const PROMOTIONS = [
+  { type: 'TODAYS_DEAL' as const, title: "Today's Deals: cosy throws", fundedBy: 'MARTIFY' as const, startHours: -1, endHours: 24 * 14, items: [{ product: 'waffle-organic-cotton-throw', promoPrice: 749 }] },
+  { type: 'ONE_DAY_ONLY' as const, title: 'One Day Only: braai tools', fundedBy: 'MARTIFY' as const, startHours: -1, endHours: 23, items: [{ product: 'stainless-steel-braai-tool-set', promoPrice: 449, stockLimit: 20 }] },
+  { type: 'SPECIAL_OFFER' as const, title: 'Special Offer: potjie season', vendor: 'karoo-craft-co', startHours: -1, endHours: 24 * 30, items: [{ product: 'cast-iron-potjie-pot-no3', promoPrice: 799 }] },
 ];
