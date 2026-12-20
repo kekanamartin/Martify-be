@@ -1,3 +1,4 @@
+import { formatRand } from '../../lib/money';
 import type { Invoice, Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { getSetting } from '../../services/settings';
@@ -85,7 +86,7 @@ type Snapshot = {
   goodsTotal: number; vatTotal: number; deliveryFee: number; amountPaid: number;
 };
 
-const R = (n: number) => `R ${n.toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\u00a0/g, ' ')}`;
+const R = (n: number) => formatRand(n);
 
 /** Renders the stored invoice snapshot as a PDF. */
 export function renderInvoicePdf(invoice: Pick<Invoice, 'snapshot'>): Buffer {

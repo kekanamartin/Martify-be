@@ -70,7 +70,7 @@ r.patch('/customers/:id/status', perm('customers.manage'), validate(z.object({ s
 
 // ───────────────────────────── staff and permissions
 
-const STAFF_ASSIGNABLE: RoleKey[] = ['SUPER_ADMIN', 'MARKETPLACE_ADMIN', 'FINANCE_ADMIN', 'WAREHOUSE_MANAGER', 'DC_MANAGER', 'RETAIL_POINT_OPERATOR', 'DELIVERY_PARTNER'];
+const STAFF_ASSIGNABLE: RoleKey[] = ['SUPER_ADMIN', 'MARKETPLACE_ADMIN', 'FINANCE_ADMIN', 'WAREHOUSE_MANAGER', 'WAREHOUSE_PICKER', 'WAREHOUSE_RECEIVER', 'DC_MANAGER', 'RETAIL_POINT_OPERATOR', 'DELIVERY_PARTNER'];
 
 const staffInclude = {
   roles: { include: { role: true } },
@@ -151,9 +151,9 @@ async function applyAssignment(tx: Prisma.TransactionClient, userId: string, rol
   await tx.warehouseStaff.deleteMany({ where: { userId } });
   await tx.dcStaff.deleteMany({ where: { userId } });
   await tx.retailPointStaff.deleteMany({ where: { userId } });
-  if (role === 'WAREHOUSE_MANAGER') {
-    if (!a?.warehouseId) throw unprocessable('Choose the warehouse this manager runs.', { fields: { 'assignment.warehouseId': 'Required.' } });
-    await tx.warehouseStaff.create({ data: { userId, warehouseId: a.warehouseId } });
+  if (role === 'WAREHOUSE_MANAGER' || role === 'WAREHOUSE_PICKER' || role === 'WAREHOUSE_RECEIVER') {
+    if (!a?.warehouseId) throw unprocessable('Choose the warehouse this person works in.', { fields: { 'assignment.warehouseId': 'Required.' } });
+    await tx.warehouseStaff.create({ data: { userId, warehouseId: a.warehouseId, position: role === 'WAREHOUSE_PICKER' ? 'Picker / packer' : role === 'WAREHOUSE_RECEIVER' ? 'Receiver' : 'Manager' } });
   }
   if (role === 'DC_MANAGER') {
     if (!a?.dcId) throw unprocessable('Choose the distribution centre.', { fields: { 'assignment.dcId': 'Required.' } });

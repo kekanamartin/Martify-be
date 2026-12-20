@@ -240,10 +240,10 @@ r.put('/shipping-preferences', portal, validate(s.shippingSchema), asyncHandler(
   res.json(shippingView(pref));
 }));
 
-/** Warehouses a vendor can send stock to (Module 3 builds the inbound flow). */
+/** Warehouses a vendor can send stock to. `id` is the warehouse code, `uuid` is what inbound shipments use. */
 r.get('/warehouses', portal, asyncHandler(async (_req, res) => {
   const rows = await prisma.warehouse.findMany({ include: { province: true }, orderBy: { code: 'asc' } });
-  res.json({ items: rows.map((w) => ({ id: w.code, uuid: w.id, name: w.name, city: w.city, province: w.province.name, active: w.active })) });
+  res.json({ items: rows.map((w) => ({ id: w.code, uuid: w.id, code: w.code, name: w.name, city: w.city, province: w.province.name, address: w.address, active: w.active })) });
 }));
 
 /** Rate card and fees a vendor sees when pricing a product (read from settings). */

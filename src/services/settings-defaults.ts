@@ -41,12 +41,16 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'retail_point.return_fee', group: 'retail_point', label: 'Retail Point earning per return (R)', type: 'money', value: 10 },
   { key: 'retail_point.max_parcel_kg', group: 'retail_point', label: 'Maximum Retail Point parcel weight (kg)', type: 'number', value: 20, isPublic: true },
   { key: 'retail_point.hold_days', group: 'retail_point', label: 'Days a parcel waits for collection', type: 'number', value: 7, isPublic: true },
+  { key: 'retail_point.otp_digits', group: 'retail_point', label: 'Collection code length (digits)', type: 'number', value: 6 },
+  { key: 'retail_point.otp_max_attempts', group: 'retail_point', label: 'Wrong collection codes allowed before a lock', type: 'number', value: 5 },
+  { key: 'retail_point.otp_lock_minutes', group: 'retail_point', label: 'Minutes a parcel is locked after too many wrong codes', type: 'number', value: 30 },
   { key: 'retail_point.reminder_days', group: 'retail_point', label: 'Collection reminder days', type: 'json', value: [1, 4, 6] },
 
   {
     key: 'delivery.fee_mode', group: 'delivery', label: 'How the delivery fee is charged', type: 'text', isPublic: true, value: 'per_order',
     description: '"per_order": one fee for the whole checkout, from the total weight (shared between the vendor parcels by weight). "per_vendor": one fee for each vendor parcel.',
   },
+  { key: 'delivery.max_attempts', group: 'delivery', label: 'Delivery attempts before a parcel is sent back', type: 'number', value: 2 },
   { key: 'delivery.free_threshold', group: 'delivery', label: 'Free delivery above (R)', type: 'money', value: 1000, isPublic: true },
   {
     key: 'delivery.weight_bands', group: 'delivery', label: 'Delivery fee by weight (placeholder until the Shipday price list)', type: 'json', isPublic: true,
@@ -59,6 +63,27 @@ export const SETTING_DEFAULTS: SettingDef[] = [
     ],
   },
 
+  {
+    key: 'warehouse.choice_mode', group: 'warehouse', label: 'How the fulfilling warehouse is chosen', type: 'text',
+    description: '"nearest": the customer’s province first, then the nearest province that has all the items. "most_stock": the warehouse with the most stock.',
+    value: 'nearest',
+  },
+  {
+    key: 'warehouse.province_proximity', group: 'warehouse', label: 'Nearest provinces, in order', type: 'json',
+    description: 'For each province code, the other provinces from nearest to furthest. Used when the customer’s own province cannot supply the whole parcel.',
+    value: {
+      GP: ['MP', 'NW', 'FS', 'LP', 'KZN', 'NC', 'EC', 'WC'],
+      LP: ['GP', 'MP', 'NW', 'FS', 'KZN', 'NC', 'EC', 'WC'],
+      MP: ['GP', 'KZN', 'LP', 'FS', 'NW', 'EC', 'NC', 'WC'],
+      KZN: ['FS', 'MP', 'EC', 'GP', 'LP', 'NW', 'NC', 'WC'],
+      WC: ['NC', 'EC', 'FS', 'NW', 'GP', 'KZN', 'MP', 'LP'],
+      EC: ['KZN', 'FS', 'WC', 'NC', 'GP', 'NW', 'MP', 'LP'],
+      FS: ['GP', 'NW', 'NC', 'KZN', 'EC', 'MP', 'LP', 'WC'],
+      NW: ['GP', 'FS', 'NC', 'LP', 'MP', 'KZN', 'EC', 'WC'],
+      NC: ['WC', 'NW', 'FS', 'EC', 'GP', 'KZN', 'MP', 'LP'],
+    },
+  },
+  { key: 'warehouse.adjustment_reasons', group: 'warehouse', label: 'Reasons for a stock adjustment', type: 'json', value: ['Stock count correction', 'Damaged', 'Lost or missing', 'Found', 'Expired', 'Other'] },
   { key: 'warehouse.handling_fee_small', group: 'warehouse', label: 'Warehouse handling, small item (R)', type: 'money', value: 8, isPublic: true },
   { key: 'warehouse.handling_fee_medium', group: 'warehouse', label: 'Warehouse handling, medium item (R)', type: 'money', value: 15, isPublic: true },
   { key: 'warehouse.handling_fee_large', group: 'warehouse', label: 'Warehouse handling, large item (R)', type: 'money', value: 30, isPublic: true },

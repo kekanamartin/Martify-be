@@ -116,6 +116,7 @@ describe('coupon rules', () => {
   it('enforces the minimum spend', () => {
     const c = coupon({ minSpendCents: 30_000 });
     expect(couponSpendProblem(c, 29_999)).toMatch(/Spend at least R300.00/);
+    expect(couponSpendProblem({ ...c, vendorId: 'v1' }, 19_999, 'Karoo Craft Co.')).toBe('Spend at least R300.00 on Karoo Craft Co. items to use this coupon.');
     expect(couponSpendProblem(c, 30_000)).toBeNull();
     expect(couponDiscountCents(c, 29_999)).toBe(0);
   });

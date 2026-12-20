@@ -21,6 +21,17 @@ import { cartRoutes, checkoutRoutes, couponRoutes, notificationRoutes, shopPubli
 import shopAccountRoutes from './modules/commerce/account-routes';
 import shopVendorRoutes from './modules/commerce/vendor-routes';
 import { adminRouter } from './modules/admin/router';
+import { warehouseRoutes } from './modules/logistics/warehouse-routes';
+import { fulfilmentRoutes } from './modules/logistics/fulfilment-routes';
+import { vendorInboundRoutes } from './modules/logistics/vendor-inbound-routes';
+import { dcRoutes } from './modules/logistics/dc-routes';
+import { retailPointRoutes } from './modules/logistics/retailpoint-routes';
+import { accountReturnRoutes, retailPointReturnRoutes, warehouseReturnRoutes } from './modules/logistics/returns-routes';
+import { customerLogisticsRoutes } from './modules/logistics/customer-routes';
+import { driverRoutes } from './modules/logistics/driver-routes';
+import { webhookRoutes } from './modules/logistics/webhook-routes';
+import { inventoryReportRoutes } from './modules/logistics/reports';
+import './modules/logistics/admin-routes';
 import './modules/admin/overview';
 import './modules/admin/vendors';
 import './modules/admin/catalogue';
@@ -62,6 +73,9 @@ export function createApp() {
   const routers = [
     publicRoutes, catalogueRoutes, authRoutes, applications, vendorRoutes, accountRoutes, opsRoutes, adminRouter,
     shopPublic, cartRoutes, wishlistRoutes, couponRoutes, checkoutRoutes, notificationRoutes, shopAccountRoutes, shopVendorRoutes,
+    // Module 3: warehouses, logistics, Retail Points, returns, drivers, Shipday webhook, inventory reports
+    warehouseRoutes, fulfilmentRoutes, warehouseReturnRoutes, vendorInboundRoutes, dcRoutes, retailPointRoutes, retailPointReturnRoutes,
+    accountReturnRoutes, customerLogisticsRoutes, driverRoutes, webhookRoutes, inventoryReportRoutes,
   ];
   for (const r of routers) {
     api.use(r.prefix || '/', r.router);

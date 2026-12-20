@@ -6,6 +6,8 @@ import { env } from '../../config/env';
 import { notify } from '../../services/notifications';
 import { getSettings } from '../../services/settings';
 import { CUSTOMER_CANCELLABLE, STATUS_LABEL, canTransition, deriveMasterStatus } from './status';
+import { chooseWarehouse } from '../logistics/warehouse-choice';
+import { createVendorPickup } from '../logistics/network';
 import { commitReservations, releaseQuantity, releaseReservations, reserveLine } from './stock';
 import { claimCouponUse, releaseCouponUse } from './promotions-service';
 import { issueInvoice } from './invoices';
@@ -183,10 +185,14 @@ async function reReserve(tx: Tx, orderId: string) {
   const expiresAt = new Date(Date.now() + Number(s['checkout.reservation_minutes'] ?? 30) * 60_000);
   const province = (order.shippingAddress as { province?: string } | null)?.province ?? order.retailPoint?.province.name ?? null;
   for (const sub of order.subOrders.filter((x) => x.status === 'PAYMENT_FAILED')) {
-    for (const it of sub.items) {
-      const qty = it.quantity - it.cancelledQty;
-      if (qty > 0) await reserveLine(tx, { orderId, vendorOrderId: sub.id, orderItemId: it.id, productId: it.productId, productName: it.product.name, fulfilment: sub.fulfilment, quantity: qty, province, expiresAt });
+    const live = sub.items.filter((it) => it.quantity - it.cancelledQty > 0);
+    let warehouseId: string | null = null;
+    if (sub.fulfilment === 'WAREHOUSE' && live.length) {
+      const choice = await chooseWarehouse(tx, { province, lines: live.map((it) => ({ productId: it.productId, name: it.product.name, quantity: it.quantity - it.cancelledQty })) });
+      warehouseId = choice.warehouseId;
+      await tx.vendorOrder.update({ where: { id: sub.id }, data: { warehouseId } });
     }
+    for (const it of live) await reserveLine(tx, { orderId, vendorOrderId: sub.id, orderItemId: it.id, productId: it.productId, productName: it.product.name, fulfilment: sub.fulfilment, quantity: it.quantity - it.cancelledQty, province, warehouseId, expiresAt });
   }
   if (order.couponId && !(await tx.couponRedemption.findFirst({ where: { orderId, active: true } }))) {
     if (!(await claimCouponUse(tx, order.couponId))) throw conflict('The coupon on this order is no longer available. Please place a new order.');
@@ -382,6 +388,8 @@ export async function changeStatus(vendorOrderId: string, to: OrderStatus, actor
     return tx.vendorOrder.findUniqueOrThrow({ where: { id: vendorOrderId } });
   });
   await runAfter(after);
+  // The vendor says the parcel is ready: ask the courier to collect it (never fails the status change).
+  if (to === 'READY_FOR_COURIER_COLLECTION') await createVendorPickup(vendorOrderId);
   return updated;
 }
 

@@ -113,3 +113,12 @@ export function deriveMasterStatus(subStatuses: OrderStatus[]): OrderStatus {
   // Mixed progress: the order is only as far along as its least advanced parcel.
   return active.reduce((min, s) => (STATUS_ORDER.indexOf(s) < STATUS_ORDER.indexOf(min) ? s : min), active[0]);
 }
+
+/** Customer-facing order groups (My Orders tabs and the dashboard count). Every status belongs to exactly one group. */
+export const ACTIVE_STATUSES: OrderStatus[] = PAID_STATUSES.filter((s) => !DELIVERED_STATUSES.includes(s) && s !== 'RETURNED_TO_SENDER');
+export const ORDER_GROUPS: Record<'active' | 'awaiting_payment' | 'delivered' | 'cancelled', OrderStatus[]> = {
+  active: ACTIVE_STATUSES,
+  awaiting_payment: ['PENDING_PAYMENT'],
+  delivered: DELIVERED_STATUSES,
+  cancelled: ['CANCELLED', 'PAYMENT_FAILED', 'RETURNED_TO_SENDER'],
+};

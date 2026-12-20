@@ -19,6 +19,8 @@ export const orderInclude = {
       items: { include: { product: { select: { slug: true } }, review: { select: { id: true, status: true } } } },
       history: historyInclude,
       invoice: { select: { id: true, invoiceNumber: true } },
+      events: { where: { visible: true }, orderBy: { createdAt: 'asc' as const } },
+      retailPointParcel: { select: { status: true, readyAt: true, holdUntil: true } },
     },
   },
 } satisfies Prisma.OrderInclude;
@@ -103,6 +105,9 @@ export function orderDetailView(o: OrderFull) {
         invoice: s.invoice,
         items: s.items.map((i) => itemView(i, delivered)),
         history: s.history.map(historyView),
+        deliveredAt: s.deliveredAt?.toISOString() ?? null,
+        events: s.events.map((e) => ({ type: e.type, message: e.message, location: e.location, at: e.createdAt.toISOString() })),
+        collection: s.retailPointParcel ? { status: s.retailPointParcel.status, readyAt: s.retailPointParcel.readyAt?.toISOString() ?? null, collectBy: s.retailPointParcel.holdUntil?.toISOString() ?? null } : null,
       };
     }),
     history: o.history.map(historyView),
@@ -141,6 +146,38 @@ export const vendorOrderInclude = {
   warehouse: { select: { code: true, name: true } },
 } satisfies Prisma.VendorOrderInclude;
 
+interface MoneyItem { quantity: number; cancelledQty: number; lineSubtotal: unknown; couponDiscount: unknown; vatAmount: unknown; lineTotal: unknown; commissionAmount: unknown; vendorAmount: unknown }
+interface MoneyParcel { status: string; total: unknown; deliveryFee: unknown; items: MoneyItem[] }
+
+/**
+ * What a parcel is worth right now: only the units that were not cancelled. A cancelled parcel is worth R0.00
+ * and the whole amount shows as refunded; a part-cancelled parcel counts the remaining items (and keeps its delivery fee).
+ */
+export function liveParcelMoney(s: MoneyParcel, paid = true) {
+  const cents = (v: unknown) => Math.round(Number(v ?? 0) * 100);
+  const originalPaid = cents(s.total);
+  const allGone = s.status === 'CANCELLED' || s.items.every((i) => i.quantity - i.cancelledQty <= 0);
+  const sum = { subtotal: 0, discount: 0, vat: 0, goods: 0, commission: 0, vendor: 0 };
+  if (!allGone) {
+    for (const i of s.items) {
+      const share = i.quantity ? (i.quantity - i.cancelledQty) / i.quantity : 0;
+      sum.subtotal += Math.round(cents(i.lineSubtotal) * share);
+      sum.discount += Math.round(cents(i.couponDiscount) * share);
+      sum.vat += Math.round(cents(i.vatAmount) * share);
+      sum.goods += Math.round(cents(i.lineTotal) * share);
+      sum.commission += Math.round(cents(i.commissionAmount) * share);
+      sum.vendor += Math.round(cents(i.vendorAmount) * share);
+    }
+  }
+  const delivery = allGone ? 0 : cents(s.deliveryFee);
+  const customerPaid = allGone ? 0 : sum.goods + delivery;
+  return {
+    subtotal: sum.subtotal / 100, discount: sum.discount / 100, vatIncluded: sum.vat / 100, commission: sum.commission / 100, vendorAmount: sum.vendor / 100,
+    deliveryFee: delivery / 100, customerPaid: customerPaid / 100, goodsTotal: sum.goods / 100,
+    refunded: paid ? Math.max(0, originalPaid - customerPaid) / 100 : 0,
+  };
+}
+
 type VendorOrderFull = Prisma.VendorOrderGetPayload<{ include: typeof vendorOrderInclude }>;
 
 /** A vendor's view of its own sub-order: what to send, where, and its money split (no customer contact details). */
@@ -163,17 +200,23 @@ export function vendorOrderView(s: VendorOrderFull) {
       ? { type: 'retail_point', retailPoint: s.order.retailPoint }
       : { type: 'home', recipient: addr?.recipient ?? `${s.order.customer.user.firstName} ${s.order.customer.user.lastName[0] ?? ''}.`, suburb: addr?.suburb ?? null, city: addr?.city ?? null, province: addr?.province ?? null },
     weightKg: num(s.weightKg),
-    money: {
-      subtotal: num(s.subtotal),
-      discount: num(s.discount),
-      discountFundedByVendor: num(s.discountVendor),
-      discountFundedByMartify: num(s.discountMartify),
-      vatIncluded: num(s.vatAmount),
-      commission: num(s.commissionAmount),
-      vendorAmount: num(s.vendorAmount),
-      deliveryFee: num(s.deliveryFee),
-      customerPaid: num(s.total),
-    },
+    money: (() => {
+      const live = liveParcelMoney(s, s.order.paymentState !== 'UNPAID' && s.order.paymentState !== 'FAILED');
+      const cancelledAll = live.customerPaid === 0 && Number(s.total) > 0;
+      return {
+        subtotal: live.subtotal,
+        discount: live.discount,
+        discountFundedByVendor: cancelledAll ? 0 : num(s.discountVendor),
+        discountFundedByMartify: cancelledAll ? 0 : num(s.discountMartify),
+        vatIncluded: live.vatIncluded,
+        commission: live.commission,
+        vendorAmount: live.vendorAmount,
+        deliveryFee: live.deliveryFee,
+        customerPaid: live.customerPaid,
+        refunded: live.refunded,
+        originalCustomerPaid: num(s.total),
+      };
+    })(),
     cancelReason: s.cancelReason,
     invoice: s.invoice,
     items: s.items.map((i) => ({ ...itemView(i, false), commissionRate: num(i.commissionRate), commission: num(i.commissionAmount), vendorAmount: num(i.vendorAmount) })),

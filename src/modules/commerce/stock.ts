@@ -18,8 +18,10 @@ export interface ReserveInput {
   productName: string;
   fulfilment: FulfilmentMethod;
   quantity: number;
-  /** Customer's province name, to prefer the warehouse in that province. */
+  /** Customer's province name, to prefer the warehouse in that province (only used when no warehouse is given). */
   province?: string | null;
+  /** The warehouse chosen for the whole parcel (logistics/warehouse-choice.ts). Warehouse stock is only taken from here. */
+  warehouseId?: string | null;
   expiresAt: Date;
 }
 
@@ -40,7 +42,7 @@ export async function reserveLine(tx: Tx, r: ReserveInput): Promise<{ warehouseI
 
   // Warehouse stock: the customer's province first, then any active warehouse, one warehouse per line.
   const rows = await tx.inventory.findMany({
-    where: { productId: r.productId, warehouse: { active: true } },
+    where: { productId: r.productId, warehouse: { active: true }, ...(r.warehouseId ? { warehouseId: r.warehouseId } : {}) },
     include: { warehouse: { include: { province: true } } },
     orderBy: { updatedAt: 'asc' },
   });

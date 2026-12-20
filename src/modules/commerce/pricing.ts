@@ -1,3 +1,4 @@
+import { formatRand } from '../../lib/money';
 /**
  * Checkout money rules as pure functions (no database), so every rule is unit-tested.
  * All amounts are integer cents; rands are converted at the edges (toCents / fromCents).
@@ -112,10 +113,11 @@ export function bandFeeCents(bands: WeightBand[], weightKg: number, method: Meth
 }
 
 /** Why a coupon cannot be used for this spend, or null if it can (dates and use limits are checked by the caller). */
-export function couponSpendProblem(coupon: CouponInput, eligibleSubtotalCents: number): string | null {
-  if (eligibleSubtotalCents <= 0) return coupon.vendorId ? 'This coupon only applies to items from its vendor, and none are in your cart.' : 'Add items to your cart to use this coupon.';
+export function couponSpendProblem(coupon: CouponInput, eligibleSubtotalCents: number, vendorName?: string | null): string | null {
+  if (eligibleSubtotalCents <= 0) return coupon.vendorId ? `This coupon only applies to items from ${vendorName ?? 'its vendor'}, and none are in your cart.` : 'Add items to your cart to use this coupon.';
   if (coupon.minSpendCents != null && eligibleSubtotalCents < coupon.minSpendCents) {
-    return `Spend at least R${fromCents(coupon.minSpendCents).toFixed(2)} to use this coupon.`;
+    const amount = formatRand(fromCents(coupon.minSpendCents));
+    return coupon.vendorId ? `Spend at least ${amount} on ${vendorName ?? 'its vendor'} items to use this coupon.` : `Spend at least ${amount} on your order to use this coupon.`;
   }
   return null;
 }

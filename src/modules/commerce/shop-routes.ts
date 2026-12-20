@@ -114,7 +114,7 @@ shopPublic.get('/products/:id/reviews', 'public', validate(reviewQuery, 'query')
   ]);
   res.json({
     ...pageOf(rows.map((r) => ({ id: r.id, rating: r.rating, title: r.title, body: r.body, author: `${r.user.firstName} ${r.user.lastName[0] ?? ''}.`.trim(), verifiedBuyer: true, createdAt: r.createdAt.toISOString() })), total, page, pageSize),
-    summary: { rating: num(product.ratingAvg), reviewCount: product.reviewCount, distribution: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, dist.find((d) => d.rating === n)?._count ?? 0])) },
+    summary: { rating: total > 0 ? Math.round((dist.reduce((n, d) => n + d.rating * d._count, 0) / total) * 100) / 100 : null, reviewCount: total, distribution: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [n, dist.find((d) => d.rating === n)?._count ?? 0])) },
   });
 }));
 
@@ -128,7 +128,7 @@ shopPublic.post('/track', 'public', trackingLimiter, validate(trackSchema), asyn
     where: { email: { equals: email, mode: 'insensitive' }, OR: [{ orderNumber: key }, { subOrders: { some: { OR: [{ trackingNumber: key }, { subOrderNumber: key }] } } }] },
     include: {
       retailPoint: { select: { name: true, city: true, address: true, openingHours: true } },
-      subOrders: { orderBy: { subOrderNumber: 'asc' }, include: { vendor: { select: { businessName: true } }, items: { select: { name: true, quantity: true, cancelledQty: true, imageUrl: true } }, history: { orderBy: { createdAt: 'asc' } } } },
+      subOrders: { orderBy: { subOrderNumber: 'asc' }, include: { vendor: { select: { businessName: true } }, items: { select: { name: true, quantity: true, cancelledQty: true, imageUrl: true } }, history: { orderBy: { createdAt: 'asc' } }, events: { where: { visible: true }, orderBy: { createdAt: 'asc' } } } },
     },
   });
   // Same answer whether the number or the email is wrong, so neither can be guessed.
@@ -149,6 +149,8 @@ shopPublic.post('/track', 'public', trackingLimiter, validate(trackSchema), asyn
       statusLabel: STATUS_LABEL[s.status],
       items: s.items.map((i) => ({ name: i.name, quantity: i.quantity - i.cancelledQty, image: i.imageUrl })),
       timeline: s.history.map((h) => ({ status: h.toStatus, label: STATUS_LABEL[h.toStatus], at: h.createdAt.toISOString() })),
+      // Every scan, with public wording only (no staff, driver or customer details).
+      events: s.events.map((e) => ({ type: e.type, message: e.message, location: e.location, at: e.createdAt.toISOString() })),
     })),
   });
 }));
@@ -215,12 +217,27 @@ cartRoutes.post('/items', self, validate(itemSchema), asyncHandler(async (req, r
   res.status(201).json(await cartView(c.id));
 }));
 
-cartRoutes.patch('/items/:id', self, validate(z.object({ id: z.string().uuid() }), 'params'), validate(z.object({ quantity: z.coerce.number().int().min(0).max(999) })), asyncHandler(async (req, res) => {
+const patchItem = z.object({ quantity: z.coerce.number().int().min(0).max(999).optional(), variantId: z.string().uuid().optional() })
+  .refine((b) => b.quantity !== undefined || b.variantId !== undefined, { message: 'Send a quantity or an option.' });
+
+cartRoutes.patch('/items/:id', self, validate(z.object({ id: z.string().uuid() }), 'params'), validate(patchItem), asyncHandler(async (req, res) => {
   const c = await customerFor(req.user!.id);
   const cart = await getCart(c.id);
   const line = await prisma.cartItem.findFirst({ where: { id: String(req.params.id), cartId: cart.id } });
   if (!line) throw notFound('Cart item');
   const rules = await loadPricingRules();
+  if (req.body.variantId !== undefined) {
+    // Change the option of a line. If the cart already has that option the quantities are added together.
+    const product = await prisma.product.findUniqueOrThrow({ where: { id: line.productId }, include: { variants: true } });
+    if (!product.variants.some((v) => v.id === req.body.variantId && v.active)) throw unprocessable('Choose one of the available options.', { fields: { variantId: 'Not an option of this product.' } });
+    const same = await prisma.cartItem.findFirst({ where: { cartId: cart.id, productId: line.productId, variantId: req.body.variantId, NOT: { id: line.id } } });
+    const quantity = Math.min(rules.maxQtyPerLine, (req.body.quantity ?? line.quantity) + (same?.quantity ?? 0));
+    await prisma.$transaction([
+      ...(same ? [prisma.cartItem.delete({ where: { id: same.id } })] : []),
+      prisma.cartItem.update({ where: { id: line.id }, data: { variantId: req.body.variantId, quantity } }),
+    ]);
+    return void res.json(await cartView(c.id));
+  }
   if (req.body.quantity === 0) await prisma.cartItem.delete({ where: { id: line.id } });
   else await prisma.cartItem.update({ where: { id: line.id }, data: { quantity: Math.min(rules.maxQtyPerLine, req.body.quantity) } });
   res.json(await cartView(c.id));

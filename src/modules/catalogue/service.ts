@@ -184,18 +184,33 @@ export async function listPublicVendors(featured?: boolean) {
     orderBy: [{ featured: 'desc' }, { businessName: 'asc' }],
     include: { _count: { select: { products: { where: { status: 'PUBLISHED' } } } }, shipping: true },
   });
-  return rows.map(vendorPublic);
+  const ratings = await vendorRatings(rows.map((v) => v.id));
+  return rows.map((v) => vendorPublic(v, ratings.get(v.id)));
 }
 
-export function vendorPublic(v: Prisma.VendorGetPayload<{ include: { _count: { select: { products: true } }; shipping: true } }>) {
+/** A vendor's rating from the real published reviews of its products (weighted by review count). */
+export async function vendorRatings(vendorIds: string[]) {
+  const groups = await prisma.product.groupBy({ by: ['vendorId'], where: { vendorId: { in: vendorIds }, status: 'PUBLISHED', reviewCount: { gt: 0 } }, _sum: { reviewCount: true } });
+  const products = await prisma.product.findMany({ where: { vendorId: { in: vendorIds }, status: 'PUBLISHED', reviewCount: { gt: 0 } }, select: { vendorId: true, ratingAvg: true, reviewCount: true } });
+  const out = new Map<string, { rating: number; reviewCount: number }>();
+  for (const g of groups) {
+    const mine = products.filter((p) => p.vendorId === g.vendorId);
+    const count = g._sum.reviewCount ?? 0;
+    const total = mine.reduce((n, p) => n + Number(p.ratingAvg) * p.reviewCount, 0);
+    if (count > 0) out.set(g.vendorId, { rating: Math.round((total / count) * 10) / 10, reviewCount: count });
+  }
+  return out;
+}
+
+export function vendorPublic(v: Prisma.VendorGetPayload<{ include: { _count: { select: { products: true } }; shipping: true } }>, stats?: { rating: number; reviewCount: number }) {
   return {
     id: v.slug,
     name: v.businessName,
     city: v.city,
     province: v.province,
     joined: v.createdAt.toISOString().slice(0, 10),
-    rating: 0,
-    reviewCount: 0,
+    rating: stats?.rating ?? null,
+    reviewCount: stats?.reviewCount ?? 0,
     fulfilment: v.shipping?.defaultFulfilment === 'WAREHOUSE' ? 'warehouse' : 'vendor',
     vatRegistered: v.vatRegistered,
     featured: v.featured,
@@ -214,5 +229,6 @@ export async function getPublicVendor(slug: string) {
   });
   if (!v) throw notFound('Vendor');
   const products = await searchProducts({ vendor: slug, page: 1, pageSize: 48 });
-  return { ...vendorPublic(v), products: products.items };
+  const ratings = await vendorRatings([v.id]);
+  return { ...vendorPublic(v, ratings.get(v.id)), products: products.items };
 }

@@ -45,6 +45,11 @@ export class PdfDoc {
     this.page.push(`${width} w ${x1.toFixed(2)} ${(A4.h - y1).toFixed(2)} m ${x2.toFixed(2)} ${(A4.h - y2).toFixed(2)} l S`);
   }
 
+  /** Filled black rectangle (used for barcode bars). */
+  rect(x: number, y: number, w: number, h: number) {
+    this.page.push(`0 g ${x.toFixed(2)} ${(A4.h - y - h).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+  }
+
   /** Wraps text to a width; returns the y after the last line. */
   paragraph(x: number, y: number, s: string, width: number, opts: { size?: number; bold?: boolean; leading?: number } = {}) {
     const size = opts.size ?? 9;

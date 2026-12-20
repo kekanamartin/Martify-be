@@ -1,9 +1,11 @@
+import { recalcProductRatings } from '../modules/commerce/marketing';
 import bcrypt from 'bcryptjs';
 import type { PrismaClient } from '@prisma/client';
 import { encrypt } from '../lib/crypto';
 import { PERMISSIONS, ROLES, ROLE_KEYS } from '../rbac/permissions';
 import { ensureSettings } from '../services/settings';
 import { ensureTemplates } from '../services/notifications';
+import { seedLogistics } from './logistics';
 import { CATEGORIES, COUPONS, CUSTOMER_ADDRESSES, PRODUCTS, PROMOTIONS, PROVINCES, RETAIL_POINTS, SEED_PASSWORD, USERS, VENDORS } from './data';
 
 /** Roles, permissions and settings: needed in every environment (production too). */
@@ -40,6 +42,13 @@ export async function seedReference(prisma: PrismaClient) {
       where: { code: `WH-${p.code}-01` },
       update: {},
       create: { code: `WH-${p.code}-01`, name: `${p.name} Warehouse`, provinceId: province.id, city: p.city, address: '[test location: address to be confirmed]' },
+    });
+    // One distribution centre per province, linked to that province's warehouse.
+    const wh = await prisma.warehouse.findUniqueOrThrow({ where: { code: `WH-${p.code}-01` } });
+    await prisma.distributionCentre.upsert({
+      where: { code: `DC-${p.code}-01` },
+      update: {},
+      create: { code: `DC-${p.code}-01`, name: `${p.name} Distribution Centre`, provinceId: province.id, warehouseId: wh.id, city: p.city },
     });
   }
 
@@ -209,8 +218,6 @@ export async function seedDemo(prisma: PrismaClient) {
           returnEligible: p.returnable ?? true,
           featured: p.featured ?? false,
           soldCount: p.sold,
-          ratingAvg: p.rating,
-          reviewCount: p.reviews,
           publishedAt: p.status === 'PUBLISHED' ? createdAt : null,
           createdAt,
           images: { create: p.images.map((url, k) => ({ url, sortOrder: k, alt: p.name })) },
@@ -231,7 +238,10 @@ export async function seedDemo(prisma: PrismaClient) {
       }
     }
   }
+  // Ratings and review counts only ever come from real published reviews. This also clears any made-up numbers from older seeds.
+  await recalcProductRatings(prisma);
   await seedMarketing(prisma, superId);
+  await seedLogistics(prisma);
   return ids;
 }
 

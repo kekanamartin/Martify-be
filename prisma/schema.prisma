@@ -312,17 +312,18 @@ model Vendor {
   createdAt          DateTime     @default(now()) @map("created_at")
   updatedAt          DateTime     @updatedAt @map("updated_at")
 
-  owner        User                      @relation("VendorOwner", fields: [ownerUserId], references: [id])
-  mainCategory Category?                 @relation(fields: [mainCategoryId], references: [id], onDelete: SetNull)
-  bankAccount  VendorBankAccount?
-  documents    VendorDocument[]
-  shipping     VendorShippingPreference?
-  products     Product[]
-  brands       Brand[]
-  subOrders    VendorOrder[]
-  coupons      Coupon[]
-  promotions   Promotion[]
-  invoices     Invoice[]
+  owner            User                      @relation("VendorOwner", fields: [ownerUserId], references: [id])
+  mainCategory     Category?                 @relation(fields: [mainCategoryId], references: [id], onDelete: SetNull)
+  bankAccount      VendorBankAccount?
+  documents        VendorDocument[]
+  shipping         VendorShippingPreference?
+  products         Product[]
+  inboundShipments InboundShipment[]
+  brands           Brand[]
+  subOrders        VendorOrder[]
+  coupons          Coupon[]
+  promotions       Promotion[]
+  invoices         Invoice[]
 
   @@index([status])
   @@map("vendors")
@@ -465,6 +466,8 @@ model Product {
   specs          Json             @default("[]")
   sku            String
   barcode        String?
+  /// Martify's own Code 128 label value (MPR…), assigned the first time a label is printed.
+  martifyCode    String?          @unique @map("martify_code")
   /// Prices are VAT-inclusive. VAT is only charged by VAT-registered vendors.
   vatApplicable  Boolean          @default(true) @map("vat_applicable")
   price          Decimal          @db.Decimal(12, 2)
@@ -491,9 +494,9 @@ model Product {
   createdAt      DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime         @updatedAt @map("updated_at")
 
-  vendor          Vendor             @relation(fields: [vendorId], references: [id], onDelete: Cascade)
-  category        Category           @relation(fields: [categoryId], references: [id], onDelete: Restrict)
-  brand           Brand?             @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  vendor          Vendor              @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  category        Category            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand           Brand?              @relation(fields: [brandId], references: [id], onDelete: SetNull)
   variants        ProductVariant[]
   images          ProductImage[]
   extraCategories ProductCategory[]
@@ -504,6 +507,9 @@ model Product {
   promotionItems  PromotionItem[]
   reviews         ProductReview[]
   reservations    StockReservation[]
+  inboundItems    InboundItem[]
+  transferItems   StockTransferItem[]
+  movements       InventoryMovement[]
 
   @@unique([vendorId, sku])
   @@index([status])
@@ -532,14 +538,17 @@ model ProductVariant {
   options       Json
   sku           String
   barcode       String?
+  martifyCode   String?  @unique @map("martify_code")
   price         Decimal? @db.Decimal(12, 2)
   stockQuantity Int      @default(0) @map("stock_quantity")
   active        Boolean  @default(true)
   createdAt     DateTime @default(now()) @map("created_at")
 
-  product   Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
-  inventory Inventory[]
-  cartItems CartItem[]
+  product       Product             @relation(fields: [productId], references: [id], onDelete: Cascade)
+  inventory     Inventory[]
+  cartItems     CartItem[]
+  inboundItems  InboundItem[]
+  transferItems StockTransferItem[]
 
   @@unique([productId, sku])
   @@map("product_variants")
@@ -592,6 +601,9 @@ model Warehouse {
   movements        InventoryMovement[]
   dcs              DistributionCentre[]
   subOrders        VendorOrder[]
+  inbound          InboundShipment[]
+  transfersOut     StockTransfer[]      @relation("TransferFrom")
+  transfersIn      StockTransfer[]      @relation("TransferTo")
 
   @@map("warehouses")
 }
@@ -647,23 +659,34 @@ model Inventory {
   @@map("inventory")
 }
 
-/// Append-only stock movement log (receipts, transfers, picks, adjustments; written from Module 3).
+/// Append-only stock ledger: every change to warehouse stock, with who, when, why and the quantity before and after.
 model InventoryMovement {
-  id          String   @id @default(uuid()) @db.Uuid
-  warehouseId String   @map("warehouse_id") @db.Uuid
-  productId   String   @map("product_id") @db.Uuid
-  variantId   String?  @map("variant_id") @db.Uuid
-  quantity    Int
+  id                String   @id @default(uuid()) @db.Uuid
+  warehouseId       String   @map("warehouse_id") @db.Uuid
+  productId         String   @map("product_id") @db.Uuid
+  variantId         String?  @map("variant_id") @db.Uuid
+  storageLocationId String?  @map("storage_location_id") @db.Uuid
+  /// Change in quantity (negative for stock leaving).
+  quantity          Int
   /// receipt | transfer_out | transfer_in | pick | adjustment | return | damage
-  type        String
-  reference   String?
-  note        String?
-  createdById String?  @map("created_by_id") @db.Uuid
-  createdAt   DateTime @default(now()) @map("created_at")
+  type              String
+  /// Which counter changed: ON_HAND or DAMAGED.
+  bucket            String   @default("ON_HAND")
+  quantityBefore    Int      @default(0) @map("quantity_before")
+  quantityAfter     Int      @default(0) @map("quantity_after")
+  reference         String?
+  /// Short reason chosen by the person (required for adjustments).
+  reason            String?
+  note              String?
+  createdById       String?  @map("created_by_id") @db.Uuid
+  createdByRole     String?  @map("created_by_role")
+  createdAt         DateTime @default(now()) @map("created_at")
 
   warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  product   Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@index([warehouseId, productId])
+  @@index([createdAt])
   @@map("inventory_movements")
 }
 
@@ -678,9 +701,11 @@ model DistributionCentre {
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
 
-  province  Province   @relation(fields: [provinceId], references: [id])
-  warehouse Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
-  staff     DcStaff[]
+  province      Province   @relation(fields: [provinceId], references: [id])
+  warehouse     Warehouse? @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  staff         DcStaff[]
+  manifestsFrom Manifest[] @relation("ManifestFromDc")
+  manifestsTo   Manifest[] @relation("ManifestToDc")
 
   @@map("distribution_centres")
 }
@@ -716,9 +741,12 @@ model RetailPoint {
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at")
 
-  province Province           @relation(fields: [provinceId], references: [id])
-  staff    RetailPointStaff[]
-  orders   Order[]
+  province  Province            @relation(fields: [provinceId], references: [id])
+  staff     RetailPointStaff[]
+  orders    Order[]
+  parcels   RetailPointParcel[]
+  fees      RetailPointFee[]
+  manifests Manifest[]
 
   @@map("retail_points")
 }
@@ -745,7 +773,8 @@ model DeliveryPartner {
   active      Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shipments Shipment[]
 
   @@map("delivery_partners")
 }
@@ -1037,6 +1066,7 @@ model Order {
   invoices     Invoice[]
   refunds      Refund[]
   tickets      SupportTicket[]
+  returns      ReturnRequest[]
 
   @@index([customerId, createdAt])
   @@index([status])
@@ -1073,17 +1103,34 @@ model VendorOrder {
   weightKg         Decimal          @default(0) @map("weight_kg") @db.Decimal(10, 3)
   vatRegistered    Boolean          @default(false) @map("vat_registered")
   cancelReason     String?          @map("cancel_reason")
+  /// Module 3 fulfilment: warehouse pick, pack and dispatch.
+  pickStartedAt    DateTime?        @map("pick_started_at")
+  packedAt         DateTime?        @map("packed_at")
+  /// Weight measured at the packing bench (kg).
+  packedWeightKg   Decimal?         @map("packed_weight_kg") @db.Decimal(10, 3)
+  packageCount     Int              @default(1) @map("package_count")
+  dispatchedAt     DateTime?        @map("dispatched_at")
+  pickedById       String?          @map("picked_by_id") @db.Uuid
+  packedById       String?          @map("packed_by_id") @db.Uuid
+  deliveryAttempts Int              @default(0) @map("delivery_attempts")
+  deliveredAt      DateTime?        @map("delivered_at")
   createdAt        DateTime         @default(now()) @map("created_at")
   updatedAt        DateTime         @updatedAt @map("updated_at")
 
-  order        Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  vendor       Vendor               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
-  warehouse    Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
-  items        OrderItem[]
-  history      OrderStatusHistory[]
-  reservations StockReservation[]
-  invoice      Invoice?
-  refunds      Refund[]
+  order             Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendor            Vendor               @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  warehouse         Warehouse?           @relation(fields: [warehouseId], references: [id], onDelete: SetNull)
+  items             OrderItem[]
+  history           OrderStatusHistory[]
+  reservations      StockReservation[]
+  invoice           Invoice?
+  refunds           Refund[]
+  pickLines         PickLine[]
+  shipments         Shipment[]
+  events            ShipmentEvent[]
+  manifestParcels   ManifestParcel[]
+  retailPointParcel RetailPointParcel?
+  returns           ReturnRequest[]
 
   @@index([vendorId, createdAt])
   @@index([status])
@@ -1132,6 +1179,8 @@ model OrderItem {
   promotionItem PromotionItem?     @relation(fields: [promotionItemId], references: [id], onDelete: SetNull)
   reservations  StockReservation[]
   review        ProductReview?
+  pickLines     PickLine[]
+  returnItems   ReturnItem[]
 
   @@index([orderId])
   @@index([vendorOrderId])
@@ -1303,6 +1352,9 @@ model NotificationTemplate {
   /// Which channels this template goes out on.
   sendEmail   Boolean  @default(true) @map("send_email")
   sendInApp   Boolean  @default(true) @map("send_in_app")
+  /// Text message (SMS) copy; sent when send_sms is on and the customer has a mobile number.
+  sendSms     Boolean  @default(false) @map("send_sms")
+  smsBody     String?  @map("sms_body")
   active      Boolean  @default(true)
   /// Placeholders the template may use (documentation for admins).
   variables   String[] @default([])
@@ -1408,4 +1460,472 @@ model DataDeletionRequest {
 
   @@index([status, processAfter])
   @@map("data_deletion_requests")
+}
+
+// ═══════════════════════════════════════════════════════════ Module 3: warehouses, logistics, Retail Points
+
+enum InboundStatus {
+  SUBMITTED
+  RECEIVING
+  RECEIVED
+  RECEIVED_WITH_DIFFERENCES
+  CANCELLED
+}
+
+/// A vendor's announcement that stock is on its way to a Martify warehouse.
+model InboundShipment {
+  id            String        @id @default(uuid()) @db.Uuid
+  /// e.g. IBS-26-000001
+  reference     String        @unique
+  vendorId      String        @map("vendor_id") @db.Uuid
+  warehouseId   String        @map("warehouse_id") @db.Uuid
+  status        InboundStatus @default(SUBMITTED)
+  carrier       String?
+  expectedAt    DateTime?     @map("expected_at")
+  notes         String?
+  receivingNote String?       @map("receiving_note")
+  createdById   String?       @map("created_by_id") @db.Uuid
+  receivedById  String?       @map("received_by_id") @db.Uuid
+  startedAt     DateTime?     @map("started_at")
+  completedAt   DateTime?     @map("completed_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  vendor    Vendor        @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  warehouse Warehouse     @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  items     InboundItem[]
+
+  @@index([warehouseId, status])
+  @@index([vendorId, createdAt])
+  @@map("inbound_shipments")
+}
+
+model InboundItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  inboundId   String  @map("inbound_id") @db.Uuid
+  productId   String  @map("product_id") @db.Uuid
+  variantId   String? @map("variant_id") @db.Uuid
+  expectedQty Int     @map("expected_qty")
+  receivedQty Int     @default(0) @map("received_qty")
+  damagedQty  Int     @default(0) @map("damaged_qty")
+
+  inbound InboundShipment @relation(fields: [inboundId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([inboundId])
+  @@map("inbound_items")
+}
+
+enum TransferStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  IN_TRANSIT
+  RECEIVED
+  RECEIVED_WITH_DIFFERENCES
+  CANCELLED
+}
+
+/// Stock moving between two Martify warehouses. It only becomes available at the destination after it is received.
+model StockTransfer {
+  id              String         @id @default(uuid()) @db.Uuid
+  /// e.g. TRF-26-000001
+  reference       String         @unique
+  fromWarehouseId String         @map("from_warehouse_id") @db.Uuid
+  toWarehouseId   String         @map("to_warehouse_id") @db.Uuid
+  status          TransferStatus @default(REQUESTED)
+  reason          String?
+  decisionNote    String?        @map("decision_note")
+  requestedById   String?        @map("requested_by_id") @db.Uuid
+  approvedById    String?        @map("approved_by_id") @db.Uuid
+  dispatchedById  String?        @map("dispatched_by_id") @db.Uuid
+  receivedById    String?        @map("received_by_id") @db.Uuid
+  requestedAt     DateTime       @default(now()) @map("requested_at")
+  approvedAt      DateTime?      @map("approved_at")
+  dispatchedAt    DateTime?      @map("dispatched_at")
+  receivedAt      DateTime?      @map("received_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  from  Warehouse           @relation("TransferFrom", fields: [fromWarehouseId], references: [id], onDelete: Restrict)
+  to    Warehouse           @relation("TransferTo", fields: [toWarehouseId], references: [id], onDelete: Restrict)
+  items StockTransferItem[]
+
+  @@index([status])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id            String  @id @default(uuid()) @db.Uuid
+  transferId    String  @map("transfer_id") @db.Uuid
+  productId     String  @map("product_id") @db.Uuid
+  variantId     String? @map("variant_id") @db.Uuid
+  quantity      Int
+  dispatchedQty Int     @default(0) @map("dispatched_qty")
+  receivedQty   Int     @default(0) @map("received_qty")
+  damagedQty    Int     @default(0) @map("damaged_qty")
+
+  transfer StockTransfer   @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product  Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant  ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([transferId])
+  @@map("stock_transfer_items")
+}
+
+/// One line of a warehouse pick list (created when picking starts, from the stock reservations).
+model PickLine {
+  id                  String  @id @default(uuid()) @db.Uuid
+  vendorOrderId       String  @map("vendor_order_id") @db.Uuid
+  orderItemId         String  @map("order_item_id") @db.Uuid
+  productId           String  @map("product_id") @db.Uuid
+  variantId           String? @map("variant_id") @db.Uuid
+  inventoryId         String? @map("inventory_id") @db.Uuid
+  storageLocationCode String? @map("storage_location_code")
+  quantity            Int
+  pickedQty           Int     @default(0) @map("picked_qty")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  orderItem   OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([vendorOrderId])
+  @@map("pick_lines")
+}
+
+enum ShipmentKind {
+  VENDOR_PICKUP
+  WAREHOUSE_TO_DC
+  DC_TO_RETAIL_POINT
+  HOME_DELIVERY
+  CUSTOMER_RETURN
+  RETURN_TO_SENDER
+}
+
+enum ShipmentStatus {
+  CREATED
+  ASSIGNED
+  PICKED_UP
+  IN_TRANSIT
+  ARRIVED
+  DELIVERED
+  FAILED
+  CANCELLED
+}
+
+enum ShipmentProvider {
+  MOCK
+  SHIPDAY
+}
+
+/// One delivery task (one Shipday order) for one leg of a parcel's journey.
+model Shipment {
+  id                String           @id @default(uuid()) @db.Uuid
+  vendorOrderId     String           @map("vendor_order_id") @db.Uuid
+  kind              ShipmentKind
+  status            ShipmentStatus   @default(CREATED)
+  provider          ShipmentProvider @default(MOCK)
+  /// The Shipday order id (also stored on the parcel as courierReference).
+  providerOrderId   String?          @unique @map("provider_order_id")
+  trackingUrl       String?          @map("tracking_url")
+  driverId          String?          @map("driver_id") @db.Uuid
+  fromLabel         String           @map("from_label")
+  toLabel           String           @map("to_label")
+  fromWarehouseId   String?          @map("from_warehouse_id") @db.Uuid
+  fromDcId          String?          @map("from_dc_id") @db.Uuid
+  toDcId            String?          @map("to_dc_id") @db.Uuid
+  toRetailPointId   String?          @map("to_retail_point_id") @db.Uuid
+  fromRetailPointId String?          @map("from_retail_point_id") @db.Uuid
+  toWarehouseId     String?          @map("to_warehouse_id") @db.Uuid
+  manifestId        String?          @map("manifest_id") @db.Uuid
+  returnRequestId   String?          @map("return_request_id") @db.Uuid
+  attempt           Int              @default(1)
+  failureReason     String?          @map("failure_reason")
+  pickedUpAt        DateTime?        @map("picked_up_at")
+  deliveredAt       DateTime?        @map("delivered_at")
+  podName           String?          @map("pod_name")
+  podNote           String?          @map("pod_note")
+  podPhotoKey       String?          @map("pod_photo_key")
+  podAt             DateTime?        @map("pod_at")
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  vendorOrder VendorOrder      @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  driver      DeliveryPartner? @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  events      ShipmentEvent[]
+
+  @@index([vendorOrderId])
+  @@index([driverId, status])
+  @@index([status])
+  @@map("shipments")
+}
+
+/// Every scan or movement of a parcel. `message` and `location` are public (shown on tracking); `internal` is staff only.
+model ShipmentEvent {
+  id            String   @id @default(uuid()) @db.Uuid
+  vendorOrderId String   @map("vendor_order_id") @db.Uuid
+  shipmentId    String?  @map("shipment_id") @db.Uuid
+  /// e.g. PICK_STARTED, PACKED, DISPATCHED, DC_SCAN_IN, RP_RECEIVED, COLLECTED, DELIVERED, DELIVERY_FAILED
+  type          String
+  message       String
+  location      String?
+  /// SCAN | SHIPDAY | DRIVER | SYSTEM | STAFF
+  source        String
+  actorId       String?  @map("actor_id") @db.Uuid
+  actorRole     String?  @map("actor_role")
+  internal      Json?
+  /// False for staff-only lines (never shown on public tracking).
+  visible       Boolean  @default(true)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  shipment    Shipment?   @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+
+  @@index([vendorOrderId, createdAt])
+  @@map("shipment_events")
+}
+
+/// Every Shipday webhook call. The unique key makes a repeated event change nothing twice.
+model ShipmentWebhookEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  eventKey        String   @unique @map("event_key")
+  providerOrderId String?  @map("provider_order_id")
+  event           String
+  /// applied | ignored | unknown_order
+  outcome         String
+  detail          String?
+  payload         Json
+  receivedAt      DateTime @default(now()) @map("received_at")
+
+  @@map("shipment_webhook_events")
+}
+
+enum ManifestKind {
+  WAREHOUSE_TO_DC
+  DC_TO_RETAIL_POINT
+}
+
+enum ManifestStatus {
+  OPEN
+  DISPATCHED
+  COMPLETED
+  COMPLETED_WITH_DISCREPANCIES
+}
+
+/// A batch of parcels travelling together: warehouse to DC, or DC to a Retail Point (route).
+model Manifest {
+  id              String         @id @default(uuid()) @db.Uuid
+  /// e.g. MAN-26-000001
+  reference       String         @unique
+  kind            ManifestKind
+  status          ManifestStatus @default(OPEN)
+  fromWarehouseId String?        @map("from_warehouse_id") @db.Uuid
+  fromDcId        String?        @map("from_dc_id") @db.Uuid
+  toDcId          String?        @map("to_dc_id") @db.Uuid
+  toRetailPointId String?        @map("to_retail_point_id") @db.Uuid
+  routeName       String?        @map("route_name")
+  driverId        String?        @map("driver_id") @db.Uuid
+  createdById     String?        @map("created_by_id") @db.Uuid
+  dispatchedAt    DateTime?      @map("dispatched_at")
+  completedAt     DateTime?      @map("completed_at")
+  createdAt       DateTime       @default(now()) @map("created_at")
+
+  fromDc        DistributionCentre?   @relation("ManifestFromDc", fields: [fromDcId], references: [id], onDelete: SetNull)
+  toDc          DistributionCentre?   @relation("ManifestToDc", fields: [toDcId], references: [id], onDelete: SetNull)
+  toRetailPoint RetailPoint?          @relation(fields: [toRetailPointId], references: [id], onDelete: SetNull)
+  parcels       ManifestParcel[]
+  discrepancies ManifestDiscrepancy[]
+
+  @@index([status, kind])
+  @@map("manifests")
+}
+
+model ManifestParcel {
+  id            String    @id @default(uuid()) @db.Uuid
+  manifestId    String    @map("manifest_id") @db.Uuid
+  vendorOrderId String    @map("vendor_order_id") @db.Uuid
+  addedAt       DateTime  @default(now()) @map("added_at")
+  receivedAt    DateTime? @map("received_at")
+
+  manifest    Manifest    @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+
+  @@unique([manifestId, vendorOrderId])
+  @@map("manifest_parcels")
+}
+
+enum DiscrepancyKind {
+  MISSING
+  EXTRA
+  DAMAGED
+}
+
+model ManifestDiscrepancy {
+  id             String          @id @default(uuid()) @db.Uuid
+  manifestId     String?         @map("manifest_id") @db.Uuid
+  vendorOrderId  String?         @map("vendor_order_id") @db.Uuid
+  trackingNumber String          @map("tracking_number")
+  kind           DiscrepancyKind
+  note           String?
+  /// DC or RETAIL_POINT, and the id of that location (so each location only sees its own).
+  atType         String          @map("at_type")
+  atId           String          @map("at_id") @db.Uuid
+  resolved       Boolean         @default(false)
+  resolutionNote String?         @map("resolution_note")
+  createdById    String?         @map("created_by_id") @db.Uuid
+  resolvedById   String?         @map("resolved_by_id") @db.Uuid
+  createdAt      DateTime        @default(now()) @map("created_at")
+  resolvedAt     DateTime?       @map("resolved_at")
+
+  manifest Manifest? @relation(fields: [manifestId], references: [id], onDelete: SetNull)
+
+  @@index([atType, atId, resolved])
+  @@map("manifest_discrepancies")
+}
+
+enum RetailPointParcelStatus {
+  EXPECTED
+  RECEIVED
+  READY
+  COLLECTED
+  RETURNED
+}
+
+/// A parcel at (or on its way to) a Retail Point, with its collection code and holding clock.
+model RetailPointParcel {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  vendorOrderId       String                  @unique @map("vendor_order_id") @db.Uuid
+  retailPointId       String                  @map("retail_point_id") @db.Uuid
+  status              RetailPointParcelStatus @default(EXPECTED)
+  receivedAt          DateTime?               @map("received_at")
+  readyAt             DateTime?               @map("ready_at")
+  holdUntil           DateTime?               @map("hold_until")
+  /// HMAC of the 6-digit collection code. The code itself is never stored.
+  otpHash             String?                 @map("otp_hash")
+  otpExpiresAt        DateTime?               @map("otp_expires_at")
+  otpAttempts         Int                     @default(0) @map("otp_attempts")
+  lockedUntil         DateTime?               @map("locked_until")
+  remindersSent       Int[]                   @default([]) @map("reminders_sent")
+  holdExpiredNoticeAt DateTime?               @map("hold_expired_notice_at")
+  collectedAt         DateTime?               @map("collected_at")
+  collectedById       String?                 @map("collected_by_id") @db.Uuid
+  returnedAt          DateTime?               @map("returned_at")
+  returnedById        String?                 @map("returned_by_id") @db.Uuid
+  createdAt           DateTime                @default(now()) @map("created_at")
+  updatedAt           DateTime                @updatedAt @map("updated_at")
+
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  retailPoint RetailPoint @relation(fields: [retailPointId], references: [id], onDelete: Restrict)
+
+  @@index([retailPointId, status])
+  @@index([status, holdUntil])
+  @@map("retail_point_parcels")
+}
+
+enum RetailPointFeeType {
+  COLLECTION
+  RETURN
+}
+
+/// What a Retail Point earns: one row per collection and per return (amount taken from settings when recorded).
+model RetailPointFee {
+  id              String             @id @default(uuid()) @db.Uuid
+  retailPointId   String             @map("retail_point_id") @db.Uuid
+  vendorOrderId   String?            @map("vendor_order_id") @db.Uuid
+  returnRequestId String?            @map("return_request_id") @db.Uuid
+  type            RetailPointFeeType
+  amount          Decimal            @db.Decimal(12, 2)
+  createdById     String?            @map("created_by_id") @db.Uuid
+  createdAt       DateTime           @default(now()) @map("created_at")
+
+  retailPoint RetailPoint @relation(fields: [retailPointId], references: [id], onDelete: Restrict)
+
+  @@index([retailPointId, createdAt])
+  @@map("retail_point_fees")
+}
+
+enum ReturnKind {
+  CUSTOMER
+  UNCOLLECTED
+  FAILED_DELIVERY
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+enum ReturnReason {
+  CHANGE_OF_MIND
+  FAULTY
+  WRONG_ITEM
+  DAMAGED_ON_ARRIVAL
+  OTHER
+}
+
+enum ReturnMethod {
+  PICKUP
+  RETAIL_POINT_DROP_OFF
+}
+
+enum ReturnOutcome {
+  RESTOCK
+  DAMAGED
+}
+
+/// A parcel (or part of one) coming back to Martify. Refunds are not done here: see refund_status and logistics/hooks.ts (Module 4).
+model ReturnRequest {
+  id                   String        @id @default(uuid()) @db.Uuid
+  /// e.g. RET-26-000001
+  reference            String        @unique
+  orderId              String        @map("order_id") @db.Uuid
+  vendorOrderId        String        @map("vendor_order_id") @db.Uuid
+  kind                 ReturnKind    @default(CUSTOMER)
+  status               ReturnStatus  @default(REQUESTED)
+  reason               ReturnReason?
+  /// Which window it was approved under: CHANGE_OF_MIND (days) or FAULTY (months).
+  window               String?
+  details              String?
+  method               ReturnMethod?
+  dropOffRetailPointId String?       @map("drop_off_retail_point_id") @db.Uuid
+  pickupAddress        Json?         @map("pickup_address")
+  warehouseId          String?       @map("warehouse_id") @db.Uuid
+  decisionNote         String?       @map("decision_note")
+  requestedById        String?       @map("requested_by_id") @db.Uuid
+  decidedById          String?       @map("decided_by_id") @db.Uuid
+  receivedById         String?       @map("received_by_id") @db.Uuid
+  requestedAt          DateTime      @default(now()) @map("requested_at")
+  decidedAt            DateTime?     @map("decided_at")
+  inTransitAt          DateTime?     @map("in_transit_at")
+  receivedAt           DateTime?     @map("received_at")
+  /// NOT_STARTED | PENDING_MODULE_4 (waiting for the refund work) | NOT_REQUIRED
+  refundStatus         String        @default("NOT_STARTED") @map("refund_status")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder VendorOrder  @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  items       ReturnItem[]
+
+  @@index([status])
+  @@index([vendorOrderId])
+  @@map("return_requests")
+}
+
+model ReturnItem {
+  id          String         @id @default(uuid()) @db.Uuid
+  returnId    String         @map("return_id") @db.Uuid
+  orderItemId String         @map("order_item_id") @db.Uuid
+  quantity    Int
+  receivedQty Int            @default(0) @map("received_qty")
+  outcome     ReturnOutcome?
+  outcomeNote String?        @map("outcome_note")
+
+  returnRequest ReturnRequest @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  orderItem     OrderItem     @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@index([returnId])
+  @@map("return_items")
 }

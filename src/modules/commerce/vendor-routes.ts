@@ -142,6 +142,13 @@ r.delete('/promotions/:id', orders, validate(idParam, 'params'), asyncHandler(as
   res.status(204).end();
 }));
 
+r.post('/promotions/:id/activate', orders, validate(idParam, 'params'), asyncHandler(async (req, res) => {
+  const v = await vendorFor(req);
+  const p = await prisma.promotion.findFirst({ where: { id: String(req.params.id), vendorId: v.id } });
+  if (!p) throw notFound('Promotion');
+  res.json(promotionView(await prisma.promotion.update({ where: { id: p.id }, data: { active: true }, include: promotionInclude })));
+}));
+
 // ───────────────────────────── reviews of own products (published)
 r.get('/reviews', orders, asyncHandler(async (req, res) => {
   const v = await vendorFor(req);

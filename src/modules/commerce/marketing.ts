@@ -3,13 +3,14 @@ import type { Coupon, Prisma, Promotion, PromotionItem } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { num } from '../../lib/http';
 import { unprocessable } from '../../lib/errors';
+import { saDateTime } from '../../lib/datetime';
 import { getSettings } from '../../services/settings';
 import { PROMOTION_TYPE_LABEL, PROMOTION_TYPE_SLUG, normaliseCode } from './promotions-service';
-import { productWhere } from './common';
+import { productWhere, type Tx } from './common';
 
 /** Coupons and promotions: validation against the limits in settings, and response shapes. */
 
-const dateTime = z.coerce.date({ errorMap: () => ({ message: 'Enter a valid date and time.' }) });
+const dateTime = saDateTime;
 
 export const couponSchema = z
   .object({
@@ -153,4 +154,18 @@ export function promotionView(p: Promotion & { vendor: { slug: string; businessN
     state: !p.active ? 'inactive' : p.startsAt > now ? 'scheduled' : p.endsAt < now ? 'ended' : 'live',
     items: p.items.map((i) => ({ productId: i.product.slug, name: i.product.name, normalPrice: num(i.product.effectivePrice), promoPrice: num(i.promoPrice), stockLimit: i.stockLimit, sold: i.soldCount })),
   };
+}
+
+/** Recalculates the stored rating and review count of products from their published reviews (the only source of truth). */
+export async function recalcProductRatings(db: Tx | typeof prisma = prisma, productIds?: string[]) {
+  const scope = productIds ? { in: productIds } : undefined;
+  const groups = await db.productReview.groupBy({ by: ['productId'], where: { status: 'PUBLISHED', ...(scope ? { productId: scope } : {}) }, _avg: { rating: true }, _count: true });
+  for (const g of groups) {
+    await db.product.update({ where: { id: g.productId }, data: { ratingAvg: Math.round((g._avg.rating ?? 0) * 100) / 100, reviewCount: g._count } });
+  }
+  const withReviews = groups.map((g) => g.productId);
+  await db.product.updateMany({
+    where: { ...(scope ? { id: scope } : {}), AND: [{ id: { notIn: withReviews } }, { OR: [{ reviewCount: { gt: 0 } }, { ratingAvg: { gt: 0 } }] }] },
+    data: { ratingAvg: 0, reviewCount: 0 },
+  });
 }

@@ -18,4 +18,6 @@ export const TEST_ENV: Record<string, string> = {
   PAYFAST_PASSPHRASE: 'test-passphrase-only',
   PAYFAST_SIMULATOR: 'true',
   API_PUBLIC_URL: 'http://localhost:4000',
+  SHIPDAY_MODE: 'mock',
+  SHIPDAY_WEBHOOK_SECRET: 'test-shipday-webhook-secret',
 };

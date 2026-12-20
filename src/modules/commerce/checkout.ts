@@ -6,6 +6,7 @@ import { notify } from '../../services/notifications';
 import { computeTotals, fromCents, toCents, type CouponInput, type Method, type PriceLineInput, type PricingRules, type Totals, type WeightBand } from './pricing';
 import { checkCoupon, claimCouponUse, couponInput, promoPrices, type PromoPrice } from './promotions-service';
 import { reserveLine } from './stock';
+import { chooseWarehouse } from '../logistics/warehouse-choice';
 import { buildRedirect } from './payfast';
 import { newOrderNumber, newPaymentReference, newTrackingNumber, productWhere, rand, isUuid, type Tx } from './common';
 import { env } from '../../config/env';
@@ -103,7 +104,7 @@ export async function buildLines(items: CartRequestItem[], rules: CheckoutRules,
     let problem: string | null = null;
     if (product.status !== 'PUBLISHED' || product.vendor.status !== 'APPROVED') problem = 'This product is no longer available.';
     else if (it.variantId && !variant) problem = 'This option is no longer available. Choose another option.';
-    else if (!it.variantId && product.variants.some((v) => v.active)) problem = 'Choose an option for this product.';
+    else if (!it.variantId && product.variants.some((v) => v.active)) problem = `Choose an option for “${product.name}” before you check out.`;
     else if (it.quantity > rules.maxQtyPerLine) problem = `You can buy up to ${rules.maxQtyPerLine} of one product per order.`;
     else if (available <= 0) problem = 'Sold out.';
     else if (it.quantity > available) problem = `Only ${available} left.`;
@@ -174,7 +175,7 @@ export function quoteView(qt: Quote, method: Method) {
   const priced = new Map(totals.lines.map((l) => [l.key, l]));
   const goods = totals.subtotalCents - totals.discountCents;
   const vendorNames = new Map(lines.map((l) => [l.product.vendorId, l.product.vendor]));
-  const problems = lines.filter((l) => l.problem).map((l) => ({ productId: l.product.slug, message: l.problem }));
+  const problems = lines.filter((l) => l.problem).map((l) => ({ productId: l.product.slug, variantId: l.variant?.id ?? null, message: l.problem, needsOption: !l.variant && l.product.variants.some((v) => v.active) }));
   return {
     deliveryMethod: method,
     items: lines.map((l) => {
@@ -202,6 +203,13 @@ export function quoteView(qt: Quote, method: Method) {
         vatIncluded: p ? fromCents(p.vatCents) : 0,
         weightKg: p?.weightKg ?? Number(l.product.weightKg) * l.quantity,
         problem: l.problem,
+        needsOption: !l.variant && l.product.variants.some((v) => v.active),
+        optionChoices: l.product.variants.filter((v) => v.active).map((v) => ({
+          id: v.id, options: v.options, label: Object.values((v.options ?? {}) as Record<string, string>).join(' / '),
+          price: v.price == null ? fromCents(l.input.unitListCents) : Number(v.price), inStock: v.stockQuantity > 0 || l.product.fulfilment === 'WAREHOUSE',
+        })),
+        /** What the line costs at today's price, shown even while the line cannot be bought yet (needs an option, no stock). */
+        estimate: Math.round(fromCents(l.input.unitPriceCents) * l.quantity * 100) / 100,
       };
     }),
     parcels: totals.vendors.map((v) => {
@@ -350,6 +358,12 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
         });
         await tx.orderStatusHistory.create({ data: { orderId: created.id, vendorOrderId: sub.id, toStatus: 'PENDING_PAYMENT', actorId: user.id, actorRole: 'CUSTOMER', reason: 'Order placed at checkout' } });
         let warehouseId: string | null = null;
+        // One warehouse packs the whole parcel: the customer's province first, then the nearest with every item (Settings).
+        if (fulfilment === 'WAREHOUSE') {
+          const choice = await chooseWarehouse(tx, { province, lines: vLines.map((pl) => ({ productId: lineByKey.get(pl.key)!.product.id, name: lineByKey.get(pl.key)!.product.name, quantity: pl.quantity })) });
+          warehouseId = choice.warehouseId;
+          await tx.shipmentEvent.create({ data: { vendorOrderId: sub.id, type: 'WAREHOUSE_ASSIGNED', message: 'Your parcel will be packed at a Martify warehouse.', location: choice.province, source: 'SYSTEM', internal: { warehouse: choice.code, reason: choice.reason, customerProvince: province ?? null } } });
+        }
         for (const pl of vLines) {
           const bl = lineByKey.get(pl.key)!;
           const item = await tx.orderItem.create({
@@ -384,7 +398,7 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
           });
           const r = await reserveLine(tx, {
             orderId: created.id, vendorOrderId: sub.id, orderItemId: item.id, productId: bl.product.id, productName: bl.product.name,
-            fulfilment, quantity: pl.quantity, province, expiresAt,
+            fulfilment, quantity: pl.quantity, province, warehouseId, expiresAt,
           });
           warehouseId ??= r.warehouseId;
         }

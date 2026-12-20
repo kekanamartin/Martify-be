@@ -43,7 +43,8 @@ export async function checkCoupon(
     if (mine >= coupon.perCustomerLimit) return { coupon, problem: 'You have already used this coupon the maximum number of times.' };
   }
   const input = couponInput(coupon);
-  const problem = couponSpendProblem(input, eligibleSubtotalFor(input));
+  const vendor = coupon.vendorId ? await db.vendor.findUnique({ where: { id: coupon.vendorId }, select: { businessName: true } }) : null;
+  const problem = couponSpendProblem(input, eligibleSubtotalFor(input), vendor?.businessName);
   return { coupon, problem };
 }
 

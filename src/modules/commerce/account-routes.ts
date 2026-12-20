@@ -10,7 +10,7 @@ import { notify } from '../../services/notifications';
 import { cancelOrder } from './orders';
 import { findInvoice, invoiceView, renderInvoicePdf } from './invoices';
 import { exportUserData } from './privacy';
-import { DELIVERED_STATUSES, PAID_STATUSES, STATUS_ORDER } from './status';
+import { DELIVERED_STATUSES, ORDER_GROUPS, PAID_STATUSES, STATUS_ORDER } from './status';
 import { actorFrom, customerFor, newTicketReference, wasPaid } from './common';
 import { orderDetailView, orderInclude, orderListInclude, orderSummaryView } from './views';
 import type { OrderStatus } from '@prisma/client';
@@ -22,6 +22,7 @@ const orderParam = z.object({ orderNumber: z.string().min(5).max(40) });
 
 const listQuery = z.object({
   status: z.enum(STATUS_ORDER as [OrderStatus, ...OrderStatus[]]).optional(),
+  group: z.enum(['active', 'awaiting_payment', 'delivered', 'cancelled']).optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(10),
 });
@@ -29,12 +30,15 @@ const listQuery = z.object({
 r.get('/orders', self, validate(listQuery, 'query'), asyncHandler(async (req, res) => {
   const c = await customerFor(req.user!.id);
   const q = req.query as unknown as z.infer<typeof listQuery>;
-  const where = { customerId: c.id, ...(q.status ? { status: q.status } : {}) };
-  const [total, rows] = await Promise.all([
+  const where = { customerId: c.id, ...(q.status ? { status: q.status } : q.group ? { status: { in: ORDER_GROUPS[q.group] } } : {}) };
+  const countOf = (group: keyof typeof ORDER_GROUPS) => prisma.order.count({ where: { customerId: c.id, status: { in: ORDER_GROUPS[group] } } });
+  const [total, rows, all, active, awaitingPayment, delivered, cancelled] = await Promise.all([
     prisma.order.count({ where }),
     prisma.order.findMany({ where, include: orderListInclude, orderBy: { createdAt: 'desc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
+    prisma.order.count({ where: { customerId: c.id } }),
+    countOf('active'), countOf('awaiting_payment'), countOf('delivered'), countOf('cancelled'),
   ]);
-  res.json(pageOf(rows.map(orderSummaryView), total, q.page, q.pageSize));
+  res.json({ ...pageOf(rows.map(orderSummaryView), total, q.page, q.pageSize), counts: { all, active, awaitingPayment, delivered, cancelled } });
 }));
 
 async function ownOrder(userId: string, orderNumber: string) {

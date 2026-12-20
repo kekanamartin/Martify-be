@@ -1,7 +1,9 @@
-# Martify API (Modules 1 and 2)
+# Martify API (Modules 1 to 3)
 
 Module 1: foundation, users and catalogue. Module 2: cart, checkout, orders, PayFast payments, invoices,
-promotions, support, reviews and sales reports.
+promotions, support, reviews and sales reports. Module 3: warehouses and stock ledger, vendor inbound shipments,
+stock transfers, pick and pack, distribution centres, Retail Points (one-time collection codes), Shipday delivery
+(mock by default), driver tasks, returns logistics and inventory reports.
 
 Node.js 20+, TypeScript, Express 5, PostgreSQL 17 with Prisma migrations.
 
@@ -24,9 +26,22 @@ Node.js 20+, TypeScript, Express 5, PostgreSQL 17 with Prisma migrations.
 Updating an existing local copy to Module 2: stop the API, then `npm install`, `npx prisma migrate deploy` and
 `npm run db:seed`. Your existing `.env` keeps working: every new variable has a safe local default.
 
+Updating an existing local copy to Module 3 (stop the API first; this only touches your local `martify_dev` database):
+
+```powershell
+cd backend
+npm install
+npx prisma migrate deploy        # applies 20261219200000_module3_logistics
+npm run db:seed                  # adds the warehouse staff, bins, extra stock, nine distribution centres and demo parcels
+```
+
+Module 3 sample data: order `MTF-26-DEMO01` waits at the Rosebank Retail Point (collection code `123456`) and
+`MTF-26-DEMO02` is packed with a mock courier task. Move mock deliveries as an administrator with
+`POST /api/v1/admin/logistics/simulator/shipments/<id>/advance`. The checklist is `docs/module-3-test-checklist.md`.
+
 Tests: `npm test` (starts its own throwaway PostgreSQL on port 5544; never touches your database).
 End-to-end smoke check against a running stack (API, plus Vite if you use port 5173):
-`node scripts/e2e-smoke.mjs http://localhost:5173/api/v1` (or `http://localhost:4000/api/v1`). It needs `DEV_OUTBOX=true` and `PAYFAST_MODE=mock`.
+`node scripts/e2e-smoke.mjs http://localhost:5173/api/v1` (or `http://localhost:4000/api/v1`). It needs `DEV_OUTBOX=true`, `PAYFAST_MODE=mock` and `SHIPDAY_MODE=mock`; for the webhook checks start the API with `SHIPDAY_WEBHOOK_SECRET=<x>` and run the script with the same value. Restart the API between two runs (the login limiter counts attempts).
 Reset demo data: `npm run db:reset` (asks Prisma to drop and re-seed the local database).
 
 ## Paying locally (no PayFast account needed)
@@ -59,6 +74,16 @@ All variables are in `.env.example`. New in Module 2:
 
 Never put real PayFast values in `.env.example` or in code. Use the server's environment.
 
+New in Module 3:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SHIPDAY_MODE` | `mock` | `mock` keeps deliveries inside Martify (refused in production); `live` sends tasks to Shipday and needs the key and the webhook secret. |
+| `SHIPDAY_API_KEY` | empty | Shipday API key (live only). |
+| `SHIPDAY_API_URL` | `https://api.shipday.com` | Shipday API address. |
+| `SHIPDAY_WEBHOOK_SECRET` | empty | Secret Shipday sends in the `token` header to `API_PUBLIC_URL/api/v1/webhooks/shipday`. Without it the webhook answers 503. |
+| `SHIPDAY_SIMULATOR` | `true` | Lets administrators move mock deliveries (mock mode only; refused in production). |
+
 Money rules (VAT rate, delivery weight bands, free-delivery threshold, Retail Point fee and weight limit, commission,
 coupon limits, stock hold time) are not environment variables: they are in the settings table and edited in the
 admin dashboard (Settings). Placeholder values are used until Martin confirms the real figures.
@@ -70,7 +95,11 @@ admin dashboard (Settings). Placeholder values are used until Martin confirms th
 | Super Admin | superadmin@martify.test |
 | Marketplace Admin | marketplace.admin@martify.test |
 | Finance Admin | finance.admin@martify.test |
-| Warehouse Manager (WH-GP-01) | warehouse.gp@martify.test |
+| Warehouse Manager (WH-GP-01) | warehouse.gp@martify.test (other provinces: warehouse.kzn, .wc, .ec, .fs, .lp, .mp, .nw, .nc) |
+| Warehouse picker / receiver (Gauteng) | picker.gp@martify.test, receiver.gp@martify.test |
+| Warehouse picker / receiver (KwaZulu-Natal) | picker.kzn@martify.test, receiver.kzn@martify.test |
+| DC Manager (KwaZulu-Natal, DC-KZN-01) | dc.kzn@martify.test |
+| Retail Point Operator (RP-KZN-0001) | retailpoint.umhlanga@martify.test |
 | DC Manager (DC-GP-01) | dc.gp@martify.test |
 | Retail Point Operator (RP-GP-0001) | retailpoint.rosebank@martify.test |
 | Vendor, approved, VAT registered (Ubuntu Home & Tech) | vendor.ubuntu@martify.test |
@@ -99,6 +128,8 @@ Staff sign in at `/staff/login`; every staff sign-in needs a 6-digit code sent b
 ## Documents
 
 - `docs/api-module-2.md`: every Module 2 endpoint (request, response, errors, who can call it).
+- `docs/api-module-3.md`: every Module 3 endpoint, how an order moves through the network, collection codes and the Shipday webhook.
+- `docs/module-3-test-checklist.md`: manual tests for Module 3.
 - `docs/staging-deployment.md`: Docker images, environment, migrations and the PayFast sandbox check on staging.
 - `docs/shipday-api-check.md`: what the Shipday API offers for Module 3 and what to confirm on the real account.
 - `docs/module-1-test-checklist.md`: manual checks before the Module 1 demo.
@@ -106,11 +137,12 @@ Staff sign in at `/staff/login`; every staff sign-in needs a 6-digit code sent b
 ## Layout
 
 - `src/modules/*` feature routes (auth, catalogue, vendor, admin, account, ops, public, commerce, dev)
+- `src/modules/logistics/*` Module 3: warehouse, stock ledger, picking, distribution centres, Retail Points, returns, Shipday adapter (`shipday/`), driver and webhook routes.
 - `src/modules/commerce/*` Module 2: pricing (pure money rules, in cents), checkout, stock reservation, order status engine,
   PayFast (signature, ITN checks, refunds), invoices (PDF), promotions and coupons, reports, privacy tools, and their routes
 - `src/modules/admin/commerce.ts` admin orders, payments, refunds, coupons, promotions, reviews, support, templates, Retail Points, reports, privacy
 - `src/lib/router.ts` every route must declare its access policy (public, own-session, or a permission)
 - `src/rbac/permissions.ts` the nine roles and their permissions (copied to the database by the seed; editable by the Super Admin)
 - `src/services/*` email (console/SMTP), SMS (mock), storage (local disk; S3 stub), job queue (pg-boss), settings, audit log, notifications
-- `src/jobs/*` scheduled jobs: never-used account clean-up (02:30), unpaid order expiry (every minute), account deletion requests (02:45)
+- `src/jobs/*` scheduled jobs: never-used account clean-up (02:30), unpaid order expiry (every minute), account deletion requests (02:45), Retail Point reminders and expired-hold flags (hourly), retry of delivery tasks that did not reach the provider (every 5 minutes)
 - `Dockerfile`, `.github/workflows/ci.yml` image and CI (typecheck, tests, image build)

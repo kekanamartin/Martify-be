@@ -12,9 +12,15 @@ export interface TemplateDef {
   sendEmail?: boolean;
   sendInApp?: boolean;
   variables: string[];
+  /** Text message copy. When set, the template is also sent by SMS (to the dev outbox while SMS is mocked). */
+  sms?: string;
+  /** Variables that may legitimately be empty (for example a refund sentence that only applies to paid orders). */
+  optional?: string[];
 }
 
-export const TEMPLATE_DEFAULTS: TemplateDef[] = [
+import { LOGISTICS_TEMPLATES } from './notification-logistics';
+
+const BASE_TEMPLATES: TemplateDef[] = [
   {
     key: 'order.placed', name: 'Order placed (awaiting payment)', description: 'Sent to the customer when checkout creates the order.',
     subject: 'Your Martify order {{orderNumber}}', sendEmail: false,
@@ -49,13 +55,13 @@ export const TEMPLATE_DEFAULTS: TemplateDef[] = [
     key: 'order.cancelled', name: 'Order cancelled', description: 'Sent to the customer when an order or parcel is cancelled.',
     subject: 'Cancelled: {{orderNumber}}',
     body: 'Hi {{firstName}},\n\n{{what}} from order {{orderNumber}} has been cancelled. Reason: {{reason}}.\n{{refundText}}\n\nMartify',
-    variables: ['firstName', 'orderNumber', 'what', 'reason', 'refundText'],
+    variables: ['firstName', 'orderNumber', 'what', 'reason', 'refundText'], optional: ['refundText'],
   },
   {
     key: 'order.item_out_of_stock', name: 'Item cancelled: out of stock', description: 'Sent to the customer when a vendor cancels an item it cannot supply.',
     subject: 'An item in {{orderNumber}} is out of stock',
     body: 'Hi {{firstName}},\n\n{{vendorName}} cannot supply {{quantity}} × {{itemName}}, so it was removed from order {{orderNumber}}. {{refundText}}\n\nSorry for the trouble.\n\nMartify',
-    variables: ['firstName', 'orderNumber', 'vendorName', 'quantity', 'itemName', 'refundText'],
+    variables: ['firstName', 'orderNumber', 'vendorName', 'quantity', 'itemName', 'refundText'], optional: ['refundText'],
   },
   {
     key: 'refund.processed', name: 'Refund sent', description: 'Sent when a refund is sent to PayFast.',
@@ -106,3 +112,5 @@ export const TEMPLATE_DEFAULTS: TemplateDef[] = [
     variables: ['firstName', 'processAfter', 'retentionYears'],
   },
 ];
+
+export const TEMPLATE_DEFAULTS: TemplateDef[] = [...BASE_TEMPLATES, ...LOGISTICS_TEMPLATES];

@@ -4,7 +4,9 @@ import { prisma } from '../../lib/prisma';
 import { CategoryTree } from '../catalogue/category-tree';
 import { PAID_STATUSES, STATUS_LABEL, STATUS_ORDER } from './status';
 import { YMD, dateRange } from './common';
+import { toSaLocalInput } from '../../lib/datetime';
 import { fromCents, toCents } from './pricing';
+import { liveParcelMoney } from './views';
 
 /**
  * Sales report from order lines. Dates are the order date. By default only sub-orders that were
@@ -24,7 +26,10 @@ export type SalesQuery = z.infer<typeof salesQuery>;
 interface Row {
   key: string;
   label: string;
+  /** Master orders (one per checkout). */
   orders: number;
+  /** Parcels (vendor sub-orders). One order can have several. */
+  parcels: number;
   units: number;
   grossSales: number;
   discounts: number;
@@ -50,9 +55,9 @@ export async function salesReport(q: SalesQuery, scopeVendorId?: string) {
     include: { vendorOrder: { select: { status: true, vendor: { select: { slug: true, businessName: true } } } }, order: { select: { id: true, createdAt: true } }, product: { select: { slug: true } } },
     take: 50_000,
   });
-  const groups = new Map<string, Row & { orderIds: Set<string>; c: Record<string, number> }>();
+  const groups = new Map<string, Row & { orderIds: Set<string>; parcelIds: Set<string>; c: Record<string, number> }>();
   const keyOf = (i: (typeof items)[number]) => {
-    const d = i.order.createdAt.toISOString();
+    const d = toSaLocalInput(i.order.createdAt);
     switch (q.groupBy) {
       case 'month': return [d.slice(0, 7), d.slice(0, 7)];
       case 'vendor': return [i.vendorOrder.vendor.slug, i.vendorOrder.vendor.businessName];
@@ -65,8 +70,11 @@ export async function salesReport(q: SalesQuery, scopeVendorId?: string) {
   for (const i of items) {
     const [key, label] = keyOf(i);
     const share = i.quantity ? (i.quantity - i.cancelledQty) / i.quantity : 0;
-    const g = groups.get(key) ?? { key, label, orders: 0, units: 0, grossSales: 0, discounts: 0, netSales: 0, vatIncluded: 0, commission: 0, vendorEarnings: 0, orderIds: new Set<string>(), c: { gross: 0, disc: 0, net: 0, vat: 0, com: 0, ven: 0 } };
-    g.orderIds.add(i.order.id);
+    const g = groups.get(key) ?? { key, label, orders: 0, parcels: 0, units: 0, grossSales: 0, discounts: 0, netSales: 0, vatIncluded: 0, commission: 0, vendorEarnings: 0, orderIds: new Set<string>(), parcelIds: new Set<string>(), c: { gross: 0, disc: 0, net: 0, vat: 0, com: 0, ven: 0 } };
+    if (i.quantity - i.cancelledQty > 0) {
+      g.orderIds.add(i.order.id);
+      g.parcelIds.add(i.vendorOrderId);
+    }
     g.units += i.quantity - i.cancelledQty;
     g.c.gross += Math.round(toCents(i.lineSubtotal) * share);
     g.c.disc += Math.round(toCents(i.couponDiscount) * share);
@@ -77,9 +85,11 @@ export async function salesReport(q: SalesQuery, scopeVendorId?: string) {
     groups.set(key, g);
   }
   const rows: Row[] = [...groups.values()]
-    .map((g) => ({ key: g.key, label: g.label, orders: g.orderIds.size, units: g.units, grossSales: fromCents(g.c.gross), discounts: fromCents(g.c.disc), netSales: fromCents(g.c.net), vatIncluded: fromCents(g.c.vat), commission: fromCents(g.c.com), vendorEarnings: fromCents(g.c.ven) }))
+    .map((g) => ({ key: g.key, label: g.label, orders: g.orderIds.size, parcels: g.parcelIds.size, units: g.units, grossSales: fromCents(g.c.gross), discounts: fromCents(g.c.disc), netSales: fromCents(g.c.net), vatIncluded: fromCents(g.c.vat), commission: fromCents(g.c.com), vendorEarnings: fromCents(g.c.ven) }))
     .sort((a, b) => (['day', 'month'].includes(q.groupBy) ? a.key.localeCompare(b.key) : b.netSales - a.netSales));
-  const allOrders = new Set(items.map((i) => i.order.id));
+  const live = items.filter((i) => i.quantity - i.cancelledQty > 0);
+  const allOrders = new Set(live.map((i) => i.order.id));
+  const allParcels = new Set(live.map((i) => i.vendorOrderId));
   const sum = (f: (r: Row) => number) => Math.round(rows.reduce((s, r) => s + f(r) * 100, 0)) / 100;
   // Delivery fees belong to sub-orders, not lines: added to the totals only.
   const subWhere: Prisma.VendorOrderWhereInput = { status: q.status ? q.status : { in: PAID_STATUSES }, ...(range ? { order: { createdAt: range } } : {}), ...(scopeVendorId ? { vendorId: scopeVendorId } : {}) };
@@ -88,14 +98,14 @@ export async function salesReport(q: SalesQuery, scopeVendorId?: string) {
     filters: { from: q.from ?? null, to: q.to ?? null, vendor: scopeVendorId ? undefined : (q.vendor ?? null), category: q.category ?? null, status: q.status ?? null, groupBy: q.groupBy },
     rows,
     totals: {
-      orders: allOrders.size, units: sum((r) => r.units), grossSales: sum((r) => r.grossSales), discounts: sum((r) => r.discounts), netSales: sum((r) => r.netSales),
+      orders: allOrders.size, parcels: allParcels.size, units: sum((r) => r.units), grossSales: sum((r) => r.grossSales), discounts: sum((r) => r.discounts), netSales: sum((r) => r.netSales),
       vatIncluded: sum((r) => r.vatIncluded), commission: sum((r) => r.commission), vendorEarnings: sum((r) => r.vendorEarnings),
       deliveryFees: delivery ? Number(delivery._sum.deliveryFee ?? 0) : null,
     },
   };
 }
 
-const csvCell = (v: unknown) => {
+export const csvCell = (v: unknown) => {
   const s = v == null ? '' : String(v);
   // Quote, and neutralise spreadsheet formulas (=, +, -, @ at the start).
   const safe = /^[=+\-@]/.test(s) && !/^-?\d/.test(s) ? `'${s}` : s;
@@ -103,10 +113,10 @@ const csvCell = (v: unknown) => {
 };
 
 export function salesCsv(report: Awaited<ReturnType<typeof salesReport>>) {
-  const head = ['Group', 'Orders', 'Units', 'Gross sales', 'Discounts', 'Net sales', 'VAT included', 'Commission', 'Vendor earnings'];
-  const lines = report.rows.map((r) => [r.label, r.orders, r.units, r.grossSales.toFixed(2), r.discounts.toFixed(2), r.netSales.toFixed(2), r.vatIncluded.toFixed(2), r.commission.toFixed(2), r.vendorEarnings.toFixed(2)]);
+  const head = ['Group', 'Orders', 'Parcels', 'Units', 'Gross sales', 'Discounts', 'Net sales', 'VAT included', 'Commission', 'Vendor earnings'];
+  const lines = report.rows.map((r) => [r.label, r.orders, r.parcels, r.units, r.grossSales.toFixed(2), r.discounts.toFixed(2), r.netSales.toFixed(2), r.vatIncluded.toFixed(2), r.commission.toFixed(2), r.vendorEarnings.toFixed(2)]);
   const t = report.totals;
-  lines.push(['Total', t.orders, t.units, t.grossSales.toFixed(2), t.discounts.toFixed(2), t.netSales.toFixed(2), t.vatIncluded.toFixed(2), t.commission.toFixed(2), t.vendorEarnings.toFixed(2)]);
+  lines.push(['Total', t.orders, t.parcels, t.units, t.grossSales.toFixed(2), t.discounts.toFixed(2), t.netSales.toFixed(2), t.vatIncluded.toFixed(2), t.commission.toFixed(2), t.vendorEarnings.toFixed(2)]);
   return [head, ...lines].map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 
@@ -114,7 +124,7 @@ export function salesCsv(report: Awaited<ReturnType<typeof salesReport>>) {
 export async function vendorSalesSummary(vendorId: string, now = new Date()) {
   const since = new Date(now.getTime() - 30 * 86_400_000);
   const [paid, waiting, rating] = await Promise.all([
-    prisma.vendorOrder.findMany({ where: { vendorId, status: { in: PAID_STATUSES }, createdAt: { gte: since } }, select: { total: true, createdAt: true } }),
+    prisma.vendorOrder.findMany({ where: { vendorId, status: { in: PAID_STATUSES }, createdAt: { gte: since } }, select: { status: true, total: true, deliveryFee: true, createdAt: true, items: { select: { quantity: true, cancelledQty: true, lineSubtotal: true, couponDiscount: true, vatAmount: true, lineTotal: true, commissionAmount: true, vendorAmount: true } } } }),
     prisma.vendorOrder.findMany({
       where: { vendorId, status: { in: ['PAYMENT_CONFIRMED', 'AWAITING_VENDOR_PROCESSING', 'PROCESSING'] } },
       include: { order: { select: { orderNumber: true } }, items: { select: { quantity: true, cancelledQty: true } } },
@@ -124,12 +134,12 @@ export async function vendorSalesSummary(vendorId: string, now = new Date()) {
     prisma.product.aggregate({ where: { vendorId, reviewCount: { gt: 0 } }, _avg: { ratingAvg: true }, _sum: { reviewCount: true } }),
   ]);
   const byDay = new Map<string, number>();
-  for (let i = 29; i >= 0; i--) byDay.set(new Date(now.getTime() - i * 86_400_000).toISOString().slice(0, 10), 0);
+  for (let i = 29; i >= 0; i--) byDay.set(toSaLocalInput(new Date(now.getTime() - i * 86_400_000)).slice(0, 10), 0);
   let gross = 0;
   for (const s of paid) {
-    const c = toCents(s.total);
+    const c = toCents(liveParcelMoney(s).customerPaid);
     gross += c;
-    const d = s.createdAt.toISOString().slice(0, 10);
+    const d = toSaLocalInput(s.createdAt).slice(0, 10);
     if (byDay.has(d)) byDay.set(d, byDay.get(d)! + c);
   }
   return {

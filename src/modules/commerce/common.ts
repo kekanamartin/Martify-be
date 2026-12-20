@@ -3,13 +3,14 @@ import type { Request } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { forbidden } from '../../lib/errors';
+import { formatRand } from '../../lib/money';
 
 export type Tx = Prisma.TransactionClient;
 
 /** Who changed something: a signed-in user with a role, or the system (jobs, PayFast). */
 export interface Actor {
   id: string | null;
-  role: 'SYSTEM' | 'CUSTOMER' | 'VENDOR' | 'ADMIN' | 'PAYFAST';
+  role: 'SYSTEM' | 'CUSTOMER' | 'VENDOR' | 'ADMIN' | 'PAYFAST' | 'WAREHOUSE' | 'DC' | 'RETAIL_POINT' | 'DRIVER' | 'SHIPDAY';
   email?: string | null;
 }
 
@@ -47,13 +48,13 @@ export async function vendorFor(req: Request) {
   return v;
 }
 
-export const rand = (n: unknown) => `R${Number(n ?? 0).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/\u00a0/g, ' ')}`;
+export const rand = formatRand;
 
-/** Parses ?from=YYYY-MM-DD&to=YYYY-MM-DD into an inclusive date range (to = end of that day, SAST-agnostic UTC). */
+/** Parses ?from=YYYY-MM-DD&to=YYYY-MM-DD into an inclusive date range in South African time (Africa/Johannesburg, UTC+2). */
 export function dateRange(from?: string, to?: string) {
   const range: { gte?: Date; lte?: Date } = {};
-  if (from) range.gte = new Date(`${from}T00:00:00.000Z`);
-  if (to) range.lte = new Date(`${to}T23:59:59.999Z`);
+  if (from) range.gte = new Date(`${from}T00:00:00.000+02:00`);
+  if (to) range.lte = new Date(`${to}T23:59:59.999+02:00`);
   return Object.keys(range).length ? range : undefined;
 }
 

@@ -5,6 +5,7 @@ import { asyncHandler, num, pageOf } from '../../lib/http';
 import { validate } from '../../middleware/validate';
 import { prisma } from '../../lib/prisma';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
+import { env } from '../../config/env';
 import { audit } from '../../services/audit';
 import { notify, render } from '../../services/notifications';
 import { cancelOrder, changeStatus, createRefund, processRefund } from '../commerce/orders';
@@ -12,7 +13,7 @@ import { STATUS_LABEL, STATUS_ORDER, TRANSITIONS } from '../commerce/status';
 import { actorFrom, isUuid } from '../commerce/common';
 import { toCents } from '../commerce/pricing';
 import { orderDetailView, orderInclude, orderListInclude, orderSummaryView, vendorOrderInclude, vendorOrderView } from '../commerce/views';
-import { couponData, couponSchema, couponView, promotionInclude, promotionSchema, promotionView, savePromotion } from '../commerce/marketing';
+import { recalcProductRatings, couponData, couponSchema, couponView, promotionInclude, promotionSchema, promotionView, savePromotion } from '../commerce/marketing';
 import { salesCsv, salesQuery, salesReport } from '../commerce/reports';
 import { processDeletion } from '../commerce/privacy';
 import { retailPointPublic } from '../commerce/shop-routes';
@@ -236,6 +237,18 @@ r.delete('/coupons/:id', perm('promotions.manage'), validate(idParam, 'params'),
   res.status(204).end();
 }));
 
+/** Switches a coupon on again (the dates and limits must still allow it; the list shows if it is expired). */
+r.post('/coupons/:id/activate', perm('promotions.manage'), validate(idParam, 'params'), asyncHandler(async (req, res) => {
+  const prev = await prisma.coupon.findUnique({ where: { id: String(req.params.id) }, include: { vendor: { select: { slug: true, businessName: true } } } });
+  if (!prev) throw notFound('Coupon');
+  const c = await prisma.$transaction(async (tx) => {
+    const updated = await tx.coupon.update({ where: { id: prev.id }, data: { active: true }, include: { vendor: { select: { slug: true, businessName: true } } } });
+    await audit(req, 'coupon.activate', 'coupon', prev.id, { active: prev.active }, { active: true }, tx);
+    return updated;
+  });
+  res.json(couponView(c));
+}));
+
 // ───────────────────────────── promotions
 r.get('/promotions', perm('promotions.manage'), asyncHandler(async (_req, res) => {
   res.json({ items: (await prisma.promotion.findMany({ include: promotionInclude, orderBy: { startsAt: 'desc' } })).map(promotionView) });
@@ -266,6 +279,17 @@ r.delete('/promotions/:id', perm('promotions.manage'), validate(idParam, 'params
   res.status(204).end();
 }));
 
+r.post('/promotions/:id/activate', perm('promotions.manage'), validate(idParam, 'params'), asyncHandler(async (req, res) => {
+  const prev = await prisma.promotion.findUnique({ where: { id: String(req.params.id) } });
+  if (!prev) throw notFound('Promotion');
+  const p = await prisma.$transaction(async (tx) => {
+    const updated = await tx.promotion.update({ where: { id: prev.id }, data: { active: true }, include: promotionInclude });
+    await audit(req, 'promotion.activate', 'promotion', prev.id, { active: prev.active }, { active: true }, tx);
+    return updated;
+  });
+  res.json(promotionView(p));
+}));
+
 // ───────────────────────────── reviews
 const reviewList = z.object({ status: z.enum(['PENDING', 'PUBLISHED', 'REJECTED']).default('PENDING'), ...page });
 
@@ -292,8 +316,7 @@ r.patch('/reviews/:id', perm('reviews.moderate'), validate(idParam, 'params'), v
   if (!prev) throw notFound('Review');
   const updated = await prisma.$transaction(async (tx) => {
     const x = await tx.productReview.update({ where: { id: prev.id }, data: { status: req.body.status, moderationNote: req.body.note ?? null, moderatedById: req.user!.id, moderatedAt: new Date() } });
-    const agg = await tx.productReview.aggregate({ where: { productId: prev.productId, status: 'PUBLISHED' }, _avg: { rating: true }, _count: true });
-    await tx.product.update({ where: { id: prev.productId }, data: { ratingAvg: Math.round((agg._avg.rating ?? 0) * 100) / 100, reviewCount: agg._count } });
+    await recalcProductRatings(tx, [prev.productId]);
     await audit(req, `review.${req.body.status === 'PUBLISHED' ? 'publish' : 'reject'}`, 'review', prev.id, { status: prev.status }, { status: x.status, note: x.moderationNote }, tx);
     return x;
   });
@@ -358,8 +381,8 @@ r.post('/support/tickets/:ref/reply', perm('support.manage'), validate(replyBody
     await tx.supportTicket.update({ where: { id: t.id }, data: close ? { status: 'CLOSED', closedAt: new Date(), closedById: req.user!.id } : { status: 'AWAITING_CUSTOMER' } });
     await audit(req, close ? 'support.reply_close' : 'support.reply', 'support_ticket', t.id, { status: t.status }, { status: close ? 'CLOSED' : 'AWAITING_CUSTOMER' }, tx);
   });
-  const vars = { firstName: t.user.firstName, reference: t.reference, subject: t.subject };
-  await notify(close ? 'support.closed' : 'support.reply', { userId: t.user.id, email: t.user.email }, vars, `/account/support/${t.reference}`);
+  const vars = { firstName: t.user.firstName, reference: t.reference, subject: t.subject, message: String(req.body.body).slice(0, 300), ticketLink: `${env.APP_URL}/account/tickets/${t.reference}` };
+  await notify(close ? 'support.closed' : 'support.reply', { userId: t.user.id, email: t.user.email }, vars, `/account/tickets/${t.reference}`);
   res.json(adminTicketView(await loadTicket(t.id)));
 }));
 
@@ -370,13 +393,13 @@ r.post('/support/tickets/:ref/close', perm('support.manage'), asyncHandler(async
     await tx.supportTicket.update({ where: { id: t.id }, data: { status: 'CLOSED', closedAt: new Date(), closedById: req.user!.id } });
     await audit(req, 'support.close', 'support_ticket', t.id, { status: t.status }, { status: 'CLOSED' }, tx);
   });
-  await notify('support.closed', { userId: t.user.id, email: t.user.email }, { firstName: t.user.firstName, reference: t.reference, subject: t.subject }, `/account/support/${t.reference}`);
+  await notify('support.closed', { userId: t.user.id, email: t.user.email }, { firstName: t.user.firstName, reference: t.reference, subject: t.subject }, `/account/tickets/${t.reference}`);
   res.json(adminTicketView(await loadTicket(t.id)));
 }));
 
 // ───────────────────────────── notification templates
-const templateView = (t: { key: string; name: string; description: string | null; subject: string; body: string; sendEmail: boolean; sendInApp: boolean; active: boolean; variables: string[]; updatedAt: Date }) => ({
-  key: t.key, name: t.name, description: t.description, subject: t.subject, body: t.body, sendEmail: t.sendEmail, sendInApp: t.sendInApp, active: t.active, variables: t.variables, updatedAt: t.updatedAt.toISOString(),
+const templateView = (t: { key: string; name: string; description: string | null; subject: string; body: string; sendEmail: boolean; sendInApp: boolean; sendSms: boolean; smsBody: string | null; active: boolean; variables: string[]; updatedAt: Date }) => ({
+  key: t.key, name: t.name, description: t.description, subject: t.subject, body: t.body, sendEmail: t.sendEmail, sendInApp: t.sendInApp, sendSms: t.sendSms, smsBody: t.smsBody, active: t.active, variables: t.variables, updatedAt: t.updatedAt.toISOString(),
 });
 
 r.get('/notification-templates', perm('notifications.manage'), asyncHandler(async (_req, res) => {
@@ -388,6 +411,8 @@ const templateBody = z.object({
   body: z.string().trim().min(1).max(10_000),
   sendEmail: z.boolean(),
   sendInApp: z.boolean(),
+  sendSms: z.boolean().optional(),
+  smsBody: z.string().trim().max(480).nullable().optional(),
   active: z.boolean(),
 });
 
@@ -396,6 +421,7 @@ r.put('/notification-templates/:key', perm('notifications.manage'), validate(tem
   if (!prev) throw notFound('Template');
   // Only the placeholders listed for the template can be filled; flag any other {{name}}.
   const used = [...`${req.body.subject} ${req.body.body}`.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m) => m[1]);
+  used.push(...[...(req.body.smsBody ?? '').matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m: RegExpMatchArray) => m[1]));
   const unknown = [...new Set(used.filter((u) => !prev.variables.includes(u)))];
   if (unknown.length) throw unprocessable(`Unknown placeholder: ${unknown.map((u) => `{{${u}}}`).join(', ')}.`, { fields: { body: `Use only: ${prev.variables.map((v) => `{{${v}}}`).join(', ')}` } });
   const t = await prisma.$transaction(async (tx) => {
