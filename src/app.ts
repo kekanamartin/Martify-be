@@ -83,6 +83,8 @@ export function createApp() {
   if (env.DEV_OUTBOX) api.use(devRoutes.prefix, devRoutes.router);
   // Mock PayFast page and ITN simulator: never in production.
   if (!isProd && (env.PAYFAST_SIMULATOR || env.PAYFAST_MODE === 'mock')) api.use(devPayfastRoutes.prefix, devPayfastRoutes.router);
+  // API answers are personal and change often: never let a browser or proxy keep or re-check them (a 304 has no body).
+  app.use(API_PREFIX, (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   app.use(API_PREFIX, api);
 
   app.use(notFoundHandler);

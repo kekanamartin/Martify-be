@@ -7,7 +7,7 @@ import { prisma } from '../../lib/prisma';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { getSettings } from '../../services/settings';
 import { actorFrom, type Actor } from '../commerce/common';
-import { STATUS_LABEL } from '../commerce/status';
+import { STATUS_LABEL, labelFor } from '../commerce/status';
 import { moveStock } from './ledger';
 import { resolveScan } from './codes';
 import { advance, notifyParcel, runAfter, type After } from './parcel';
@@ -41,7 +41,7 @@ const destination = (p: ParcelFull) => {
 };
 
 const parcelView = (p: ParcelFull) => ({
-  id: p.id, subOrderNumber: p.subOrderNumber, orderNumber: p.order.orderNumber, trackingNumber: p.trackingNumber, status: p.status, statusLabel: STATUS_LABEL[p.status],
+  id: p.id, subOrderNumber: p.subOrderNumber, orderNumber: p.order.orderNumber, trackingNumber: p.trackingNumber, status: p.status, statusLabel: labelFor(p.status, p.fulfilment, 'staff'),
   vendor: p.vendor.businessName, warehouse: p.warehouse ? { id: p.warehouse.id, code: p.warehouse.code, name: p.warehouse.name } : null,
   deliveryMethod: p.order.deliveryMethod, destination: destination(p), units: p.items.reduce((n, i) => n + i.quantity - i.cancelledQty, 0), weightKg: num(p.weightKg),
   packedWeightKg: num(p.packedWeightKg), packageCount: p.packageCount, paidAt: p.createdAt.toISOString(), pickStartedAt: p.pickStartedAt?.toISOString() ?? null, packedAt: p.packedAt?.toISOString() ?? null, dispatchedAt: p.dispatchedAt?.toISOString() ?? null,
@@ -50,7 +50,7 @@ const parcelView = (p: ParcelFull) => ({
 
 const VIEWS: Record<string, OrderStatus[]> = {
   to_pick: ['PAYMENT_CONFIRMED'], picking: ['PICKING'], packed: ['PACKED'],
-  dispatched: ['DISPATCHED_TO_DC', 'OUT_FOR_DELIVERY', 'RECEIVED_AT_DC', 'DISPATCHED_TO_RETAIL_POINT', 'RECEIVED_AT_RETAIL_POINT', 'READY_FOR_COLLECTION', 'DELIVERED', 'COLLECTED_BY_CUSTOMER', 'DELIVERY_FAILED', 'RETURNED_TO_SENDER'],
+  dispatched: ['READY_FOR_COURIER_COLLECTION', 'COLLECTED_FROM_VENDOR', 'DISPATCHED_TO_DC', 'OUT_FOR_DELIVERY', 'RECEIVED_AT_DC', 'DISPATCHED_TO_RETAIL_POINT', 'RECEIVED_AT_RETAIL_POINT', 'READY_FOR_COLLECTION', 'DELIVERED', 'COLLECTED_BY_CUSTOMER', 'DELIVERY_FAILED', 'RETURNED_TO_SENDER'],
 };
 
 r.get('/parcels', portal, validate(z.object({ view: z.enum(['to_pick', 'picking', 'packed', 'dispatched']).default('to_pick'), warehouseId: z.string().uuid().optional(), q: z.string().trim().max(40).optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25) }), 'query'), asyncHandler(async (req, res) => {
@@ -203,7 +203,8 @@ r.post('/parcels/:id/dispatch', fulfil, validate(z.object({ id: z.string().min(5
     }
     const a = (p.order.shippingAddress ?? {}) as { city?: string };
     const sh = await createShipment(tx, { vendorOrderId: p.id, kind: 'HOME_DELIVERY', fromLabel: wh.name, toLabel: 'Customer address', fromWarehouseId: wh.id, driverId: req.body.driverId });
-    await tx.shipmentEvent.create({ data: { vendorOrderId: p.id, shipmentId: sh.id, type: 'DISPATCHED', message: `Ready for the courier${a.city ? ` (delivery to ${a.city})` : ''}.`, location: wh.name, source: 'STAFF', actorId: req.user!.id, actorRole: 'WAREHOUSE' } });
+    // The parcel leaves "Packed" now: it is ready and waiting for the courier to collect it.
+    await advance(tx, sub, 'READY_FOR_COURIER_COLLECTION', actor, { type: 'DISPATCHED', message: `Ready for the courier${a.city ? ` (delivery to ${a.city})` : ''}.`, location: wh.name, shipmentId: sh.id, source: 'STAFF' });
     after.push(async () => { await sendToProvider(sh.id); });
     return { shipmentId: sh.id, manifest: null, next: 'HOME' as const };
   });

@@ -6,7 +6,7 @@ import { validate } from '../../middleware/validate';
 import { prisma } from '../../lib/prisma';
 import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
 import { actorFrom, type Actor } from '../commerce/common';
-import { STATUS_LABEL } from '../commerce/status';
+import { STATUS_LABEL, labelFor } from '../commerce/status';
 import { advance, findParcel, notifyParcel, runAfter, type After } from './parcel';
 import { inDc, needDcAssignment, requireDc, scopeFor, type Scope } from './scope';
 import { createShipment, sendToProvider } from './shipments';
@@ -45,7 +45,7 @@ const parcelInclude = { order: { select: { orderNumber: true, deliveryMethod: tr
 type ParcelFull = Prisma.VendorOrderGetPayload<{ include: typeof parcelInclude }>;
 
 const parcelView = (p: ParcelFull) => ({
-  id: p.id, trackingNumber: p.trackingNumber, subOrderNumber: p.subOrderNumber, orderNumber: p.order.orderNumber, status: p.status, statusLabel: STATUS_LABEL[p.status],
+  id: p.id, trackingNumber: p.trackingNumber, subOrderNumber: p.subOrderNumber, orderNumber: p.order.orderNumber, status: p.status, statusLabel: labelFor(p.status, p.fulfilment, 'staff'),
   weightKg: Number(p.packedWeightKg ?? p.weightKg), retailPoint: p.order.retailPoint, deliveryMethod: p.order.deliveryMethod,
   allocatedTo: p.manifestParcels.filter((m) => m.manifest.kind === 'DC_TO_RETAIL_POINT').map((m) => ({ manifestId: m.manifest.id, reference: m.manifest.reference, status: m.manifest.status }))[0] ?? null,
   arrivedAt: p.shipments.find((s) => s.toDcId && s.deliveredAt)?.deliveredAt?.toISOString() ?? null,
@@ -98,6 +98,14 @@ r.post('/scan-in', portal, validate(scanBody), asyncHandler(async (req, res) => 
     await tx.shipment.update({ where: { id: shipment.id }, data: { status: 'ARRIVED', deliveredAt: new Date() } });
     if (shipment.manifestId) await tx.manifestParcel.updateMany({ where: { manifestId: shipment.manifestId, vendorOrderId: sub.id }, data: { receivedAt: new Date() } });
     if (b.damaged) await tx.manifestDiscrepancy.create({ data: { atType: 'DC', atId: dc.id, kind: 'DAMAGED', trackingNumber: sub.trackingNumber, note: b.note ?? 'Reported damaged at scan-in.', vendorOrderId: sub.id, manifestId: shipment.manifestId, createdById: req.user!.id } });
+    // When the last parcel on the manifest is scanned in, the manifest closes by itself.
+    if (shipment.manifestId) {
+      const man = await tx.manifest.findUnique({ where: { id: shipment.manifestId }, include: { parcels: { select: { receivedAt: true } } } });
+      if (man && ['OPEN', 'DISPATCHED'].includes(man.status) && man.parcels.length > 0 && man.parcels.every((x) => x.receivedAt)) {
+        const issues = await tx.manifestDiscrepancy.count({ where: { manifestId: man.id, resolved: false } });
+        await tx.manifest.update({ where: { id: man.id }, data: { status: issues ? 'COMPLETED_WITH_DISCREPANCIES' : 'COMPLETED', completedAt: new Date(), dispatchedAt: man.dispatchedAt ?? new Date() } });
+      }
+    }
   });
   after.push(() => notifyParcel(sub.id, `Your parcel arrived at ${dc.name}.`));
   await runAfter(after);

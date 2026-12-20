@@ -86,7 +86,7 @@ export async function collectParcel(p: RpParcelFull, code: string, actor: Actor)
       await prisma.shipmentEvent.create({ data: { vendorOrderId: p.vendorOrderId, type: 'COLLECTION_LOCKED', message: 'Collection locked after too many wrong codes.', source: 'SYSTEM', visible: false } });
       throw failure(429, `Too many wrong codes. This parcel is locked for ${rules.lockMinutes} minutes.`, 'locked', { lockedUntil: lockedUntil.toISOString() });
     }
-    throw failure(422, `That code is not right. ${rules.maxAttempts - upd.otpAttempts} try(ies) left.`, 'wrong_code', { attemptsLeft: rules.maxAttempts - upd.otpAttempts });
+    throw failure(422, `That code is not right. ${triesLeft(rules.maxAttempts - upd.otpAttempts)} left.`, 'wrong_code', { attemptsLeft: rules.maxAttempts - upd.otpAttempts });
   }
   const after: After = [];
   await prisma.$transaction(async (tx) => {
@@ -164,3 +164,6 @@ export async function runRetailPointJobs(now = new Date()) {
 
 export type { RetailPointParcel };
 void env;
+
+/** "1 try" or "4 tries". */
+const triesLeft = (n: number) => `${n} ${n === 1 ? 'try' : 'tries'}`;

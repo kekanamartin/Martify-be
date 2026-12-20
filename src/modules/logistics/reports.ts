@@ -9,6 +9,7 @@ import { csvCell } from '../commerce/reports';
 import { inTransitUnits } from './stock-views';
 import { movementRows, movementWhere } from './warehouse-routes';
 import { scopeFor } from './scope';
+import { SA_TIME_ZONE } from '../../lib/datetime';
 
 /** Inventory and logistics reports with CSV download. Each person only sees their own warehouse or Retail Point; admins and finance see all. */
 export const inventoryReportRoutes = secureRouter('/reports/inventory');
@@ -68,7 +69,7 @@ const REPORTS: Record<string, (req: Request, q: Q) => Promise<Report>> = {
     return {
       title: 'Stock by warehouse',
       columns: [{ key: 'warehouse', label: 'Warehouse' }, { key: 'product', label: 'Product' }, { key: 'sku', label: 'SKU' }, { key: 'onHand', label: 'On hand' }, { key: 'reserved', label: 'Reserved' }, { key: 'available', label: 'Available' }, { key: 'damaged', label: 'Damaged' }, { key: 'incoming', label: 'In transit to here' }],
-      rows: list, summary: { products: list.length, onHand: sum('onHand'), reserved: sum('reserved'), available: sum('available'), damaged: sum('damaged'), inTransit: transit.filter((t) => ids.includes(t.toWarehouseId)).reduce((n, t) => n + t.units, 0) },
+      rows: list, summary: { products: new Set(rows.map((x) => x.productId)).size, stockLines: list.length, onHand: sum('onHand'), reserved: sum('reserved'), available: sum('available'), damaged: sum('damaged'), inTransit: transit.filter((t) => ids.includes(t.toWarehouseId)).reduce((n, t) => n + t.units, 0) },
     };
   },
   async movements(req, q) {
@@ -124,12 +125,41 @@ const REPORTS: Record<string, (req: Request, q: Q) => Promise<Report>> = {
   },
 };
 
+// ───────────────────────────── readable wording (reports are read by people, not by code)
+
+const MOVEMENT_TYPE: Record<string, string> = { receipt: 'Received from vendor', adjustment: 'Stock adjustment', damage: 'Marked damaged', pick: 'Picked for an order', return: 'Customer return', transfer_in: 'Transfer in', transfer_out: 'Transfer out' };
+const BUCKET: Record<string, string> = { ON_HAND: 'Good stock', DAMAGED: 'Damaged stock' };
+const TRANSFER_STATUS: Record<string, string> = { REQUESTED: 'Requested', APPROVED: 'Approved', IN_TRANSIT: 'In transit', RECEIVED: 'Received', RECEIVED_WITH_DIFFERENCES: 'Received with differences', REJECTED: 'Rejected', CANCELLED: 'Cancelled' };
+const sastTime = (v: unknown) => {
+  if (typeof v !== 'string' || !v) return v ?? null;
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return v;
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-ZA', { timeZone: SA_TIME_ZONE, day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.day} ${p.month} ${p.year}, ${p.hour}:${p.minute} SAST`;
+};
+const READABLE: Record<string, { dates: string[]; words?: Record<string, Record<string, string>> }> = {
+  movements: { dates: ['at'], words: { type: MOVEMENT_TYPE, bucket: BUCKET } },
+  inbound: { dates: ['completed'] },
+  transfers: { dates: ['requested', 'dispatched', 'received'], words: { status: TRANSFER_STATUS } },
+  'retail-points': { dates: ['at'] },
+};
+export function readable(name: string, report: Report): Report {
+  const cfg = READABLE[name];
+  if (!cfg) return report;
+  return { ...report, rows: report.rows.map((row) => {
+    const out = { ...row };
+    for (const k of cfg.dates) if (k in out) out[k] = sastTime(out[k]) as string | null;
+    for (const [k, map] of Object.entries(cfg.words ?? {})) if (typeof out[k] === 'string') out[k] = map[out[k] as string] ?? (out[k] as string);
+    return out;
+  }) };
+}
+
 inventoryReportRoutes.get('/:report', access, validate(query, 'query'), asyncHandler(async (req, res) => {
   const name = String(req.params.report);
   const build = REPORTS[name];
   if (!build) throw notFound('Report');
   const q = req.query as unknown as Q;
-  const report = await build(req, q);
+  const report = readable(name, await build(req, q));
   if (q.format === 'csv') {
     const lines = [report.columns.map((c) => csvCell(c.label)).join(','), ...report.rows.map((r) => report.columns.map((c) => csvCell(r[c.key])).join(','))];
     res.type('text/csv; charset=utf-8').setHeader('Content-Disposition', `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.csv"`);

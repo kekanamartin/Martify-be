@@ -26,7 +26,7 @@ Staff are tied to a location through the people screens (`/admin/staff`): wareho
 
 1. **Checkout** picks one warehouse per warehouse-fulfilled parcel: the customer's own province first, then the nearest province with every item (setting `warehouse.choice_mode`, `warehouse.province_proximity`). The choice and the reason are saved as a `WAREHOUSE_ASSIGNED` event on the parcel, and the stock is reserved in that warehouse only. If no warehouse has everything the customer gets a clear 409.
 2. After payment the parcel is `PAYMENT_CONFIRMED` (the pick queue) → `PICKING` → `PACKED`.
-3. **Home delivery:** dispatch creates a `HOME_DELIVERY` task with the courier. The courier (Shipday or the mock) reports assigned, picked up, on the way, completed, or failed. Completed → `DELIVERED`. Failed → a new attempt while `delivery.max_attempts` allows, then `RETURNED_TO_SENDER` and a return record.
+3. **Home delivery:** dispatch creates a `HOME_DELIVERY` task with the courier and moves the parcel from `PACKED` to `READY_FOR_COURIER_COLLECTION` (staff see "Waiting for courier", the customer sees "Ready for the courier"). When the courier reports picked up, the parcel becomes `COLLECTED_FROM_VENDOR` (shown as "Picked up by courier" for warehouse parcels). The courier (Shipday or the mock) then reports on the way, completed, or failed. Completed → `DELIVERED`. Failed → a new attempt while `delivery.max_attempts` allows, then `RETURNED_TO_SENDER` and a return record.
 4. **Retail Point:** dispatch puts the parcel on a manifest `WAREHOUSE_TO_DC` (`DISPATCHED_TO_DC`) → distribution centre scan-in (`RECEIVED_AT_DC`) → allocation to the Retail Point manifest → manifest dispatch (`DISPATCHED_TO_RETAIL_POINT`) → Retail Point receive (`RECEIVED_AT_RETAIL_POINT`) → ready (`READY_FOR_COLLECTION`, code sent) → collect with the code (`COLLECTED_BY_CUSTOMER`).
 5. **Not collected:** after `retail_point.hold_days` the operator returns the parcel (`RETURNED_TO_SENDER`), a return fee is recorded and an `UNCOLLECTED` return opens.
 6. **Vendor-fulfilled parcels:** when the vendor sets the parcel to `READY_FOR_COURIER_COLLECTION` a `VENDOR_PICKUP` task is created; the courier's pickup moves it to `COLLECTED_FROM_VENDOR`.
@@ -219,3 +219,12 @@ Parcel statuses are the 27 from Module 2 (see `api-module-2.md`).
 ## Hook for Module 4 (refunds)
 
 When a customer return is received, `logisticsEvents` (`src/modules/logistics/hooks.ts`) emits `return.received` with the return id and the restocked and damaged quantities, and the return gets `refundStatus = PENDING_MODULE_4`. Nothing is refunded in Module 3. When a parcel is delivered or collected it emits `parcel.delivered`.
+
+## Fix round (20 Dec)
+
+- `GET /warehouse/parcels?view=dispatched` now also lists `READY_FOR_COURIER_COLLECTION` and `COLLECTED_FROM_VENDOR` parcels. `statusLabel` is wording for staff ("Waiting for courier", "Picked up by courier"); customers get `labelFor(status, fulfilment)` ("Ready for the courier").
+- The last parcel scanned in on a warehouse-to-DC manifest closes it: `COMPLETED`, or `COMPLETED_WITH_DISCREPANCIES` when an unresolved discrepancy exists.
+- Inventory reports (`/reports/inventory/*`): dates are written as "20 Dec 2026, 14:05 SAST", movement types and counters in words (also in the CSV). The stock summary has `products` (distinct products) and `stockLines`.
+- Wrong collection code message: "4 tries left", "1 try left".
+- Every `/api/v1` answer carries `Cache-Control: no-store`. The status history no longer stores the internal reason "Derived from sub-order statuses".
+- Seed: the demo orders are placed before they are paid. Running `npm run db:seed` again repairs older demo orders and makes the demo home parcel "Ready for the courier".

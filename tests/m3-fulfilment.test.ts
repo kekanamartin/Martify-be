@@ -167,6 +167,8 @@ describe('Retail Point order: warehouse to collection', () => {
     for (let i = 0; i < 4; i++) {
       const bad = await post(t.retail, '/retailpoint/collect', { trackingNumber: rp.tracking, code: '000000' });
       expect(bad.status).toBe(422);
+      // Singular and plural are correct: "4 tries left" ... "1 try left".
+      expect(bad.body.error.message).toContain(`${4 - i} ${4 - i === 1 ? 'try' : 'tries'} left.`);
     }
     const fifth = await post(t.retail, '/retailpoint/collect', { trackingNumber: rp.tracking, code: '000000' });
     expect([422, 429]).toContain(fifth.status);
@@ -269,6 +271,15 @@ describe('Home delivery, Shipday webhook and failed deliveries', () => {
     const sh = await prisma.shipment.findUniqueOrThrow({ where: { id: shipmentId } });
     providerId = sh.providerOrderId!;
     expect(sh.kind).toBe('HOME_DELIVERY');
+    // The parcel is no longer "Packed": it waits for the courier. Staff and the customer see it in the right place.
+    const parcel = await parcelOf(order);
+    expect(parcel.status).toBe('READY_FOR_COURIER_COLLECTION');
+    const packedList = await api().get(`${P}/warehouse/parcels`).query({ view: 'packed' }).set(bearer(t.pickerGp));
+    expect(packedList.body.items.some((x: { id: string }) => x.id === id)).toBe(false);
+    const sent = await api().get(`${P}/warehouse/parcels`).query({ view: 'dispatched' }).set(bearer(t.pickerGp));
+    expect(sent.body.items.find((x: { id: string }) => x.id === id)?.statusLabel).toBe('Waiting for courier');
+    const mine = await api().get(`${P}/account/orders/${order}`).set(bearer(t.customer));
+    expect(mine.body.subOrders?.[0]?.statusLabel ?? mine.body.parcels?.[0]?.statusLabel).toBe('Ready for the courier');
   });
 
   it('rejects webhooks with a wrong or missing token', async () => {
@@ -290,6 +301,10 @@ describe('Home delivery, Shipday webhook and failed deliveries', () => {
     const body2 = { event: 'ORDER_PIKEDUP', order: { id: providerId }, time: 1_700_000_000_002 };
     const both = await Promise.all([hook(body2), hook(body2)]);
     expect(both.map((r) => r.body.status).sort()).toEqual(['applied', 'duplicate']);
+    // The courier picked it up: the parcel status follows at once (it does not wait for "on the way").
+    expect((await parcelOf(order)).status).toBe('COLLECTED_FROM_VENDOR');
+    const picked = await api().get(`${P}/warehouse/parcels`).query({ view: 'dispatched' }).set(bearer(t.pickerGp));
+    expect(picked.body.items.find((x: { id: string }) => x.id === id)?.statusLabel).toBe('Picked up by courier');
     // "Completed" before "on the way" is a jump that is still allowed, but an unknown order is reported.
     const unknown = await hook({ event: 'ORDER_COMPLETED', order: { id: 'NOPE-123' }, time: 5 });
     expect(unknown.body.status).toBe('unknown_order');

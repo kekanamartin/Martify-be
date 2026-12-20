@@ -13,7 +13,7 @@ import { buildLines, cartItemsFor, loadPricingRules, placeOrder, quote, quoteVie
 import { buildRedirect } from './payfast';
 import { prepareRetry } from './orders';
 import { PROMOTION_TYPE_LABEL, PROMOTION_TYPE_SLUG, livePromotionWhere, promotionTypeFromSlug } from './promotions-service';
-import { STATUS_LABEL } from './status';
+import { labelFor } from './status';
 import { customerFor, newPaymentReference, productWhere, actorFrom, wasPaid } from './common';
 import { orderDetailView, orderInclude } from './views';
 
@@ -137,7 +137,7 @@ shopPublic.post('/track', 'public', trackingLimiter, validate(trackSchema), asyn
   res.json({
     orderNumber: order.orderNumber,
     status: order.status,
-    statusLabel: STATUS_LABEL[order.status],
+    statusLabel: labelFor(order.status, order.subOrders.length > 0 && order.subOrders.every((x) => x.fulfilment === "WAREHOUSE") ? 'WAREHOUSE' : 'VENDOR'),
     placedAt: order.createdAt.toISOString(),
     deliveryMethod: order.deliveryMethod,
     destination: order.deliveryMethod === 'RETAIL_POINT' ? { retailPoint: order.retailPoint } : { city: addr?.city ?? null, province: addr?.province ?? null },
@@ -146,9 +146,9 @@ shopPublic.post('/track', 'public', trackingLimiter, validate(trackSchema), asyn
       vendorName: s.vendor.businessName,
       trackingNumber: s.trackingNumber,
       status: s.status,
-      statusLabel: STATUS_LABEL[s.status],
+      statusLabel: labelFor(s.status, s.fulfilment),
       items: s.items.map((i) => ({ name: i.name, quantity: i.quantity - i.cancelledQty, image: i.imageUrl })),
-      timeline: s.history.map((h) => ({ status: h.toStatus, label: STATUS_LABEL[h.toStatus], at: h.createdAt.toISOString() })),
+      timeline: s.history.map((h) => ({ status: h.toStatus, label: labelFor(h.toStatus, s.fulfilment), at: h.createdAt.toISOString() })),
       // Every scan, with public wording only (no staff, driver or customer details).
       events: s.events.map((e) => ({ type: e.type, message: e.message, location: e.location, at: e.createdAt.toISOString() })),
     })),

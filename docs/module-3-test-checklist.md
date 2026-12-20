@@ -146,3 +146,19 @@ Start the API and `npm run dev` in frontend/. Staff passwords are `Martify#Test2
 **Customer**: order detail shows the Tracking timeline; a parcel ready at a Retail Point shows name, address, hours, days left and "Show my collection code" (code and QR; asking again within 5 minutes shows the message). Public Track Order shows the timeline only. "Return an item" on a delivered parcel: windows are shown, outside the window the form is blocked with a clear message; refund text says it is processed after we receive and check the item. My Returns list and detail; cancel while Requested. Wallet and Refund History still say Coming later.
 
 **Admin**: Logistics dashboard, Warehouses (detail, bins, staff, switch on/off), Distribution Centres, Retail Points (edit), Transfers (approve/reject), Shipments (assign driver, send, cancel, events, proof photo; test courier buttons only in mock mode), Drivers, Shipday (mode and event log), Returns (approve/reject), Settings (Retail Points, Warehouses, Return windows groups; reminder days and adjustment reasons are editable lists).
+
+## 14. Fix round (20 Dec), manual steps
+
+1. **Home delivery status.** Warehouse, Dispatch, press Dispatch on a home-delivery parcel. It leaves "Ready to dispatch", appears under "Dispatched" with the badge "Waiting for courier", and the dashboard "Packed, to dispatch" goes down by one. The customer's order page says "Ready for the courier". In Admin, Shipments, use "Move one step on" twice: the badge changes to "Picked up by courier" (staff and customer) before "Out for delivery".
+2. **Proof of delivery** (driver task and admin shipment): with no receiver name it says "Delivered · date", never "Received by not recorded".
+3. **Vendor, New inbound shipment.** Send with empty lines: only "Choose a product" errors. Choose two different products: no "listed twice" message. Choose the same product twice: the message shows, and it disappears when you change one line.
+4. **Warehouse, Receive shipment.** Before any scan every line says "Not received yet" (grey). After finishing, a line with nothing received shows "Short" in red.
+5. **No 304 errors.** Open the order page twice in a row (and after "Disable cache" is off): no "Request failed (304)".
+6. **Wording.** Retail Point, wrong code: "4 tries left" ... "1 try left". Order status history shows Warehouse, Distribution centre, Retail Point and Courier, and no "Derived from sub-order statuses".
+7. **Reports.** Warehouse, Reports, Stock movements: times like "20 Dec 2026, 14:05 SAST"; "Picked for an order", "Good stock". Admin, Inventory: "Products" counts products and "Stock lines" counts lines. Download the CSV: same wording.
+8. **Scanners.** On Transfers (receive), Incoming parcels (DC and Retail Point), Receiving and Picking: scan 5 codes fast with Enter between them. Every code is checked in order and a "n more scans waiting" line shows; errors of earlier scans stay visible (up to 5 lines).
+9. **Customer return form.** Units starts at 1 (or the most that can be returned, if less). Set it to 0 to leave an item out.
+10. **DC, Incoming parcels.** The placeholder is "MTR…" and the label says the tracking number starts with MTR.
+11. **DC manifest.** Scan in the only parcel of an "Arriving" manifest: the manifest becomes Completed by itself. With a parcel still missing it stays open until "Close manifest".
+12. **Seed.** After `npm run db:seed`, MTF-26-DEMO01 and 02 show Paid after Placed.
+

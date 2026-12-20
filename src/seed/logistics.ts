@@ -110,7 +110,21 @@ export async function seedLogistics(prisma: PrismaClient) {
 
 /** Sample parcels for a developer's screen: one waiting at a Retail Point (code 123456) and one packed for home delivery. Never used in the test database. */
 export async function seedLogisticsSample(prisma: PrismaClient) {
-  if (await prisma.order.findUnique({ where: { orderNumber: 'MTF-26-DEMO01' } })) return;
+  if (await prisma.order.findUnique({ where: { orderNumber: 'MTF-26-DEMO01' } })) {
+    // An older seed placed the demo orders after they were paid: put the placed time a few minutes before the paid time.
+    for (const n of ['MTF-26-DEMO01', 'MTF-26-DEMO02']) {
+      const o = await prisma.order.findUnique({ where: { orderNumber: n } });
+      if (o?.paidAt && o.createdAt > o.paidAt) {
+        const placed = new Date(o.paidAt.getTime() - 4 * 60_000);
+        await prisma.order.update({ where: { id: o.id }, data: { createdAt: placed } });
+        await prisma.vendorOrder.updateMany({ where: { orderId: o.id }, data: { createdAt: placed } });
+      }
+    }
+    // The demo home parcel already has its courier task, so it is "ready for the courier", not "packed".
+    await prisma.vendorOrder.updateMany({ where: { subOrderNumber: 'MTF-26-DEMO02-1', status: 'PACKED', shipments: { some: {} } }, data: { status: 'READY_FOR_COURIER_COLLECTION' } });
+    await prisma.order.updateMany({ where: { orderNumber: 'MTF-26-DEMO02', status: 'PACKED' }, data: { status: 'READY_FOR_COURIER_COLLECTION' } });
+    return;
+  }
   const customer = await prisma.customer.findFirstOrThrow({ where: { user: { email: 'customer@martify.test' } }, include: { user: true, addresses: { where: { isDefault: true } } } });
   const product = await prisma.product.findFirstOrThrow({ where: { sku: 'UHT-ANC-001' } });
   const gp = await prisma.warehouse.findUniqueOrThrow({ where: { code: 'WH-GP-01' } });
@@ -123,19 +137,22 @@ export async function seedLogisticsSample(prisma: PrismaClient) {
     const fee = method === 'RETAIL_POINT' ? 59 : 99;
     const total = 2399 + fee;
     const vat = Math.round(((2399 * 15) / 115) * 100) / 100;
-    const status = method === 'RETAIL_POINT' ? 'READY_FOR_COLLECTION' : 'PACKED';
+    const status = method === 'RETAIL_POINT' ? 'READY_FOR_COLLECTION' : 'READY_FOR_COURIER_COLLECTION';
+    // Placed first, then paid a few minutes later (the paid time is never before the placed time).
+    const placedAt = new Date(Date.now() - 3 * 86_400_000 - 10 * 60_000);
+    const paidAt = new Date(placedAt.getTime() + 4 * 60_000);
     const tracking = `MTRDEMO000${n}`;
     const order = await prisma.order.create({
       data: {
-        orderNumber, customerId: customer.id, email: customer.user.email, phone: customer.user.mobile, status, paymentState: 'PAID', deliveryMethod: method,
+        orderNumber, createdAt: placedAt, customerId: customer.id, email: customer.user.email, phone: customer.user.mobile, status, paymentState: 'PAID', deliveryMethod: method,
         shippingAddress: method === 'HOME_DELIVERY' && addr ? { recipient: addr.recipient, phone: addr.phone, line1: addr.line1, suburb: addr.suburb, city: addr.city, province: addr.province, postalCode: addr.postalCode } : undefined,
-        retailPointId: method === 'RETAIL_POINT' ? rp.id : null, subtotal: 2399, deliveryFee: fee, vatTotal: vat, total, totalWeightKg: 0.6, termsAcceptedAt: new Date(), paidAt: new Date(Date.now() - 3 * 86_400_000),
-        payments: { create: { mode: 'mock', reference: `PAY-DEMO000${n}`, amount: total, status: 'COMPLETE', verifiedAt: new Date(), providerPaymentId: `DEMO${n}` } },
+        retailPointId: method === 'RETAIL_POINT' ? rp.id : null, subtotal: 2399, deliveryFee: fee, vatTotal: vat, total, totalWeightKg: 0.6, termsAcceptedAt: new Date(), paidAt,
+        payments: { create: { mode: 'mock', reference: `PAY-DEMO000${n}`, amount: total, status: 'COMPLETE', verifiedAt: paidAt, providerPaymentId: `DEMO${n}` } },
       },
     });
     const sub = await prisma.vendorOrder.create({
       data: {
-        orderId: order.id, vendorId: product.vendorId, subOrderNumber: `${orderNumber}-1`, fulfilment: 'WAREHOUSE', warehouseId: gp.id, trackingNumber: tracking, status, subtotal: 2399, deliveryFee: fee, vatAmount: vat,
+        orderId: order.id, createdAt: placedAt, vendorId: product.vendorId, subOrderNumber: `${orderNumber}-1`, fulfilment: 'WAREHOUSE', warehouseId: gp.id, trackingNumber: tracking, status, subtotal: 2399, deliveryFee: fee, vatAmount: vat,
         commissionAmount: 143.94, vendorAmount: 2255.06, total, weightKg: 0.6, packedWeightKg: 0.7, packedAt: new Date(Date.now() - 2 * 86_400_000), dispatchedAt: new Date(Date.now() - 2 * 86_400_000), vatRegistered: true,
       },
     });

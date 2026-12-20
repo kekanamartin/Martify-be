@@ -93,6 +93,11 @@ export async function applyProviderEvent(tx: Tx, shipment: Shipment, event: stri
         }
         return { outcome: 'ignored', detail: `Parcel is ${sub.status}.` };
       }
+      if (shipment.kind === 'HOME_DELIVERY' && sub.status === 'READY_FOR_COURIER_COLLECTION') {
+        await advance(tx, sub, 'COLLECTED_FROM_VENDOR', actor, { type: 'PICKED_UP', message: `Picked up by the courier at ${shipment.fromLabel}.`, shipmentId: shipment.id, source: info.source });
+        after.push(() => notifyParcel(sub.id, 'Your parcel was picked up by the courier.'));
+        return { outcome: 'applied', detail: 'picked up' };
+      }
       await log('PICKED_UP', `Collected by the courier at ${shipment.fromLabel}.`);
       return { outcome: 'applied', detail: 'picked up' };
     }

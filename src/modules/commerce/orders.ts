@@ -35,7 +35,7 @@ export async function refreshMasterStatus(tx: Tx, orderId: string, actor: Actor 
   const next = deriveMasterStatus(order.subOrders.map((s) => s.status));
   if (next === order.status) return order.status;
   await tx.order.update({ where: { id: orderId }, data: { status: next, ...(next === 'CANCELLED' ? { cancelledAt: new Date() } : {}) } });
-  await tx.orderStatusHistory.create({ data: { orderId, fromStatus: order.status, toStatus: next, actorId: actor.id, actorRole: actor.role, reason: reason ?? 'Derived from sub-order statuses' } });
+  await tx.orderStatusHistory.create({ data: { orderId, fromStatus: order.status, toStatus: next, actorId: actor.id, actorRole: actor.role, reason: reason ?? null } });
   return next;
 }
 

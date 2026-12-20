@@ -45,6 +45,19 @@ export const STATUS_LABEL: Record<OrderStatus, string> = {
   PARTIALLY_REFUNDED: 'Partially refunded',
 };
 
+/**
+ * The wording for a parcel, which depends on who handles it. A warehouse parcel that has been
+ * dispatched to a home address waits for the courier, then is picked up by the courier.
+ * `staff` is the wording for warehouse screens; the default is for customers.
+ */
+export function labelFor(status: OrderStatus, fulfilment: 'WAREHOUSE' | 'VENDOR' | string, audience: 'customer' | 'staff' = 'customer'): string {
+  if (fulfilment === 'WAREHOUSE') {
+    if (status === 'READY_FOR_COURIER_COLLECTION') return audience === 'staff' ? 'Waiting for courier' : 'Ready for the courier';
+    if (status === 'COLLECTED_FROM_VENDOR') return 'Picked up by courier';
+  }
+  return STATUS_LABEL[status];
+}
+
 /** Allowed next statuses for each status. Anything not listed is refused. */
 export const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   PENDING_PAYMENT: ['PAYMENT_CONFIRMED', 'PAYMENT_FAILED', 'CANCELLED'],

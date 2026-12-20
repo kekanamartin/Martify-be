@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { num } from '../../lib/http';
 import { wasPaid } from './common';
-import { CUSTOMER_CANCELLABLE, DELIVERED_STATUSES, STATUS_LABEL } from './status';
+import { CUSTOMER_CANCELLABLE, DELIVERED_STATUSES, labelFor } from './status';
 
 /** Prisma includes and response shapes for orders (customer, vendor and admin views). */
 
@@ -28,7 +28,9 @@ export const orderInclude = {
 export type OrderFull = Prisma.OrderGetPayload<{ include: typeof orderInclude }>;
 type History = OrderFull['history'][number];
 
-const historyView = (h: History) => ({ status: h.toStatus, label: STATUS_LABEL[h.toStatus], from: h.fromStatus, at: h.createdAt.toISOString(), reason: h.reason, by: h.actorRole });
+/** An order handled only by Martify warehouses uses the warehouse wording ("Ready for the courier"). */
+const fulfilmentOf = (subs: { fulfilment: string }[]) => (subs.length > 0 && subs.every((x) => x.fulfilment === 'WAREHOUSE') ? 'WAREHOUSE' : 'VENDOR');
+const historyView = (h: History, fulfilment = 'VENDOR') => ({ status: h.toStatus, label: labelFor(h.toStatus, fulfilment), from: h.fromStatus, at: h.createdAt.toISOString(), reason: h.reason, by: h.actorRole });
 
 function retailPointView(rp: OrderFull['retailPoint']) {
   return rp ? { id: rp.id, code: rp.code, name: rp.name, address: rp.address, suburb: rp.suburb, city: rp.city, openingHours: rp.openingHours, phone: rp.phone } : null;
@@ -64,7 +66,7 @@ export function orderDetailView(o: OrderFull) {
     id: o.id,
     orderNumber: o.orderNumber,
     status: o.status,
-    statusLabel: STATUS_LABEL[o.status],
+    statusLabel: labelFor(o.status, fulfilmentOf(o.subOrders)),
     paymentState: o.paymentState,
     placedAt: o.createdAt.toISOString(),
     paidAt: o.paidAt?.toISOString() ?? null,
@@ -93,7 +95,7 @@ export function orderDetailView(o: OrderFull) {
         trackingNumber: s.trackingNumber,
         courierReference: s.courierReference,
         status: s.status,
-        statusLabel: STATUS_LABEL[s.status],
+        statusLabel: labelFor(s.status, s.fulfilment),
         subtotal: num(s.subtotal),
         discount: num(s.discount),
         deliveryFee: num(s.deliveryFee),
@@ -104,20 +106,20 @@ export function orderDetailView(o: OrderFull) {
         canCancel: CUSTOMER_CANCELLABLE.includes(s.status) && paid,
         invoice: s.invoice,
         items: s.items.map((i) => itemView(i, delivered)),
-        history: s.history.map(historyView),
+        history: s.history.map((h) => historyView(h, s.fulfilment)),
         deliveredAt: s.deliveredAt?.toISOString() ?? null,
         events: s.events.map((e) => ({ type: e.type, message: e.message, location: e.location, at: e.createdAt.toISOString() })),
         collection: s.retailPointParcel ? { status: s.retailPointParcel.status, readyAt: s.retailPointParcel.readyAt?.toISOString() ?? null, collectBy: s.retailPointParcel.holdUntil?.toISOString() ?? null } : null,
       };
     }),
-    history: o.history.map(historyView),
+    history: o.history.map((h) => historyView(h, fulfilmentOf(o.subOrders))),
     payments: o.payments.map((p) => ({ reference: p.reference, status: p.status, amount: num(p.amount), refunded: num(p.amountRefunded), mode: p.mode, createdAt: p.createdAt.toISOString(), verifiedAt: p.verifiedAt?.toISOString() ?? null })),
     refunds: o.refunds.map((r) => ({ reference: r.reference, amount: num(r.amount), status: r.status, reason: r.reason, createdAt: r.createdAt.toISOString(), completedAt: r.completedAt?.toISOString() ?? null })),
   };
 }
 
 export const orderListInclude = {
-  subOrders: { select: { id: true, status: true, vendor: { select: { businessName: true } }, items: { select: { quantity: true, imageUrl: true, name: true } } } },
+  subOrders: { select: { id: true, status: true, fulfilment: true, vendor: { select: { businessName: true } }, items: { select: { quantity: true, imageUrl: true, name: true } } } },
 } satisfies Prisma.OrderInclude;
 
 export function orderSummaryView(o: Prisma.OrderGetPayload<{ include: typeof orderListInclude }>) {
@@ -126,7 +128,7 @@ export function orderSummaryView(o: Prisma.OrderGetPayload<{ include: typeof ord
     id: o.id,
     orderNumber: o.orderNumber,
     status: o.status,
-    statusLabel: STATUS_LABEL[o.status],
+    statusLabel: labelFor(o.status, fulfilmentOf(o.subOrders)),
     paymentState: o.paymentState,
     placedAt: o.createdAt.toISOString(),
     deliveryMethod: o.deliveryMethod,
@@ -190,7 +192,7 @@ export function vendorOrderView(s: VendorOrderFull) {
     placedAt: s.order.createdAt.toISOString(),
     paidAt: s.order.paidAt?.toISOString() ?? null,
     status: s.status,
-    statusLabel: STATUS_LABEL[s.status],
+    statusLabel: labelFor(s.status, s.fulfilment),
     fulfilment: s.fulfilment === 'WAREHOUSE' ? 'warehouse' : 'vendor',
     warehouse: s.warehouse,
     trackingNumber: s.trackingNumber,
@@ -220,6 +222,6 @@ export function vendorOrderView(s: VendorOrderFull) {
     cancelReason: s.cancelReason,
     invoice: s.invoice,
     items: s.items.map((i) => ({ ...itemView(i, false), commissionRate: num(i.commissionRate), commission: num(i.commissionAmount), vendorAmount: num(i.vendorAmount) })),
-    history: s.history.map((h) => ({ status: h.toStatus, label: STATUS_LABEL[h.toStatus], from: h.fromStatus, at: h.createdAt.toISOString(), reason: h.reason, by: h.actorRole })),
+    history: s.history.map((h) => ({ status: h.toStatus, label: labelFor(h.toStatus, s.fulfilment), from: h.fromStatus, at: h.createdAt.toISOString(), reason: h.reason, by: h.actorRole })),
   };
 }
