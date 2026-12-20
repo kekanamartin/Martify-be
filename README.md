@@ -146,3 +146,20 @@ Staff sign in at `/staff/login`; every staff sign-in needs a 6-digit code sent b
 - `src/services/*` email (console/SMTP), SMS (mock), storage (local disk; S3 stub), job queue (pg-boss), settings, audit log, notifications
 - `src/jobs/*` scheduled jobs: never-used account clean-up (02:30), unpaid order expiry (every minute), account deletion requests (02:45), Retail Point reminders and expired-hold flags (hourly), retry of delivery tasks that did not reach the provider (every 5 minutes)
 - `Dockerfile`, `.github/workflows/ci.yml` image and CI (typecheck, tests, image build)
+
+## Module 4B: reports, security, retention, integrations, backup
+
+Updating an existing local copy (stop the API and worker on port 4000 first: Windows locks the Prisma engine file during `generate`):
+
+```powershell
+cd backend
+npm install
+npx prisma generate
+npx prisma migrate deploy        # applies 20261221090000_module4b_retention_integrations
+npm run db:seed                  # new permissions, demo orders in six provinces, relabelled commission entries
+npm run dev
+```
+
+Docs: `docs/api-module-4b.md`, `docs/module-4b-test-checklist.md`, and the manuals in `../docs/manuals/` (administrator, customer, vendor, Retail Point, warehouse, DC, delivery partner, finance, training, backup and launch, owner handover).
+Backups: `npm run backup`, `npm run restore -- --from <folder> --db martify_restore_test`, `npm run restore:verify` (needs `pg_dump`/`pg_restore` 17+; see the backup guide).
+The never-used-accounts clean-up starts in preview mode (`retention.unused_accounts_dry_run`).

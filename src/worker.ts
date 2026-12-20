@@ -16,6 +16,12 @@ async function main() {
   process.on('SIGTERM', () => void stop());
 }
 
+process.on('unhandledRejection', (reason) => logger.error({ err: reason }, 'unhandled promise rejection'));
+process.on('uncaughtException', (err) => {
+  logger.fatal({ err }, 'uncaught exception');
+  process.exit(1);
+});
+
 main().catch((err) => {
   logger.fatal({ err }, 'worker failed to start');
   process.exit(1);

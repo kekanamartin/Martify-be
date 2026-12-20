@@ -11,6 +11,7 @@ import { advance, findParcel, notifyParcel, runAfter, type After } from './parce
 import { inDc, needDcAssignment, requireDc, scopeFor, type Scope } from './scope';
 import { createShipment, sendToProvider } from './shipments';
 import { openManifest } from './network';
+import { returnInclude, returnView } from './returns';
 
 /** Distribution centre: incoming scan, sorting, allocation to Retail Point routes, manifests, discrepancies and simple performance figures. */
 export const dcRoutes = secureRouter('/dc');
@@ -64,6 +65,15 @@ r.get('/parcels', portal, validate(z.object({ view: z.enum(['incoming', 'at_dc',
         : { status: 'RECEIVED_AT_DC', shipments: toDc };
   const [total, rows] = await Promise.all([prisma.vendorOrder.count({ where }), prisma.vendorOrder.findMany({ where, include: parcelInclude, orderBy: { updatedAt: 'asc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize })]);
   res.json(pageOf(rows.map(parcelView), total, q.page, q.pageSize));
+}));
+
+/** Read-only: returns and refund status of parcels that came through this distribution centre. A DC cannot change a return. */
+r.get('/returns', portal, validate(z.object({ dcId: z.string().uuid().optional(), page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(25) }), 'query'), asyncHandler(async (req, res) => {
+  const q = req.query as unknown as { dcId?: string; page: number; pageSize: number };
+  const ids = await dcIdsFor(await scopeFor(req), q.dcId);
+  const where: Prisma.ReturnRequestWhereInput = { vendorOrder: { shipments: { some: { toDcId: { in: ids } } } } };
+  const [total, rows] = await Promise.all([prisma.returnRequest.count({ where }), prisma.returnRequest.findMany({ where, include: returnInclude, orderBy: { requestedAt: 'desc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize })]);
+  res.json(pageOf(rows.map(returnView), total, q.page, q.pageSize));
 }));
 
 async function logDiscrepancy(dcId: string, kind: 'MISSING' | 'EXTRA' | 'DAMAGED', trackingNumber: string, note: string, vendorOrderId: string | null, manifestId: string | null, userId: string | null) {

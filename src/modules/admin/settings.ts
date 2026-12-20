@@ -30,6 +30,9 @@ function checkValue(type: string, key: string, value: unknown) {
   }
   if (type === 'boolean' && typeof value !== 'boolean') throw fail('Choose on or off.');
   if (type === 'text' && (typeof value !== 'string' || value.length > 500)) throw fail('Enter some text (500 characters at most).');
+  if (key === 'returns.refund_destination' && value !== 'ORIGINAL' && value !== 'WALLET') throw fail('Choose "ORIGINAL" or "WALLET".');
+  if (key === 'payout.run_weekday' && (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 7)) throw fail('Enter a day from 1 (Monday) to 7 (Sunday).');
+  if (key === 'wallet.max_balance' && typeof value === 'number' && value > 20000) throw fail('The wallet limit cannot be above R20 000.');
   if (key === 'delivery.fee_mode' && value !== 'per_order' && value !== 'per_vendor') throw fail('Choose "per_order" or "per_vendor".');
   if (key === 'warehouse.choice_mode' && value !== 'nearest' && value !== 'most_stock') throw fail('Choose "nearest" or "most_stock".');
   if (key === 'retail_point.reminder_days') {

@@ -31,7 +31,7 @@ describe('roles and permissions', () => {
     expect(perms('MARKETPLACE_ADMIN')).not.toContain('settings.commercial.write');
     expect(perms('FINANCE_ADMIN')).toContain('settings.commercial.write');
     expect(perms('FINANCE_ADMIN')).not.toContain('vendors.review');
-    expect(perms('CUSTOMER')).toEqual(['account.self']);
+    expect(perms('CUSTOMER')).toEqual(['account.self', 'wallet.self']);
   });
 
   it('anonymous callers get 401 on protected endpoints', async () => {

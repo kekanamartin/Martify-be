@@ -21,12 +21,15 @@ const rpParcelInclude = {
 export type RpParcelFull = Prisma.RetailPointParcelGetPayload<{ include: typeof rpParcelInclude }>;
 export const rpParcelFull = rpParcelInclude;
 
+import { postRetailPointFee } from '../finance/postings';
 const DAY = 86_400_000;
 
 async function fee(tx: Tx, rp: { id: string }, type: 'COLLECTION' | 'RETURN', ref: { vendorOrderId?: string; returnRequestId?: string }, userId: string | null) {
   const key = type === 'COLLECTION' ? 'retail_point.collection_fee' : 'retail_point.return_fee';
   const amount = Number((await getSettings([key]))[key] ?? 10);
-  return tx.retailPointFee.create({ data: { retailPointId: rp.id, vendorOrderId: ref.vendorOrderId ?? null, returnRequestId: ref.returnRequestId ?? null, type, amount, createdById: userId } });
+  const row = await tx.retailPointFee.create({ data: { retailPointId: rp.id, vendorOrderId: ref.vendorOrderId ?? null, returnRequestId: ref.returnRequestId ?? null, type, amount, createdById: userId } });
+  await postRetailPointFee(tx, row);
+  return row;
 }
 export const recordRetailPointFee = fee;
 

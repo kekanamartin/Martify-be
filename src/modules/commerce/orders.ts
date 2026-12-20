@@ -11,9 +11,10 @@ import { createVendorPickup } from '../logistics/network';
 import { commitReservations, releaseQuantity, releaseReservations, reserveLine } from './stock';
 import { claimCouponUse, releaseCouponUse } from './promotions-service';
 import { issueInvoice } from './invoices';
-import { requestRefund } from './payfast';
+import { createRefund, processRefund } from '../finance/refunds';
+import { postOrderPaid, postUnallocatedPayment, releaseWalletReservation } from '../finance/postings';
 import { fromCents, toCents } from './pricing';
-import { newRefundReference, rand, SYSTEM, wasPaid, type Actor, type Tx } from './common';
+import { rand, SYSTEM, wasPaid, type Actor, type Tx } from './common';
 
 /** Work to do after a transaction commits (emails and PayFast calls never run inside a transaction). */
 interface AfterCommit {
@@ -79,7 +80,8 @@ export async function confirmPayment(paymentId: string, data: { providerPaymentI
 
     if (wasPaid(order.paymentState)) {
       // Paid twice (e.g. two browser tabs): keep the first payment and refund this one.
-      const r = await createRefund(tx, { orderId: order.id, paymentId, amountCents: toCents(payment.amount), reason: 'Duplicate payment for an order that was already paid', actor: SYSTEM });
+      await postUnallocatedPayment(tx, order.id, paymentId, toCents(payment.amount), order.orderNumber);
+      const r = await createRefund(tx, { orderId: order.id, paymentId, amountCents: toCents(payment.amount), reason: 'Duplicate payment for an order that was already paid', actor: SYSTEM, unallocated: true });
       after.refunds.push(r.id);
       return 'processed' as const;
     }
@@ -100,8 +102,10 @@ export async function confirmPayment(paymentId: string, data: { providerPaymentI
     const payable = fresh.filter((s) => s.status === 'PENDING_PAYMENT' || s.status === 'PAYMENT_FAILED');
     const hasStock = payable.length > 0 && (await tx.stockReservation.count({ where: { orderId: order.id, status: 'ACTIVE' } })) > 0;
     if (!hasStock) {
+      await releaseWalletReservation(tx, order.id, 'payment came too late');
       await tx.order.update({ where: { id: order.id }, data: { paymentState: 'PAID', paidAt: new Date() } });
-      const r = await createRefund(tx, { orderId: order.id, paymentId, amountCents: toCents(payment.amount), reason: 'Payment received after the order was cancelled', actor: SYSTEM });
+      await postUnallocatedPayment(tx, order.id, paymentId, toCents(payment.amount), order.orderNumber);
+      const r = await createRefund(tx, { orderId: order.id, paymentId, amountCents: toCents(payment.amount), reason: 'Payment received after the order was cancelled', actor: SYSTEM, unallocated: true });
       after.refunds.push(r.id);
       return 'processed' as const;
     }
@@ -127,6 +131,7 @@ export async function confirmPayment(paymentId: string, data: { providerPaymentI
       for (const b of bought) await tx.cartItem.deleteMany({ where: { cartId: cart.id, productId: b.productId, variantId: b.variantId } });
     }
     await refreshMasterStatus(tx, order.id, { id: null, role: 'PAYFAST' });
+    await postOrderPaid(tx, order.id, paymentId, data.fee ? Math.abs(toCents(data.fee)) : null, SYSTEM);
 
     after.notices.push(async () => {
       const c = await customerContact(prisma, order.id);
@@ -163,6 +168,7 @@ export async function failPayment(paymentId: string, status: 'FAILED' | 'CANCELL
     for (const sub of order.subOrders.filter((s) => s.status === 'PENDING_PAYMENT')) await transition(tx, sub, 'PAYMENT_FAILED', { id: null, role: 'PAYFAST' }, reason);
     await releaseReservations(tx, await tx.stockReservation.findMany({ where: { orderId: order.id, status: 'ACTIVE' } }), 'payment_failed');
     await releaseCouponUse(tx, order.id);
+    await releaseWalletReservation(tx, order.id, 'payment failed');
     await tx.order.update({ where: { id: order.id }, data: { paymentState: 'FAILED', reservationExpiresAt: null } });
     await refreshMasterStatus(tx, order.id, { id: null, role: 'PAYFAST' }, reason);
     after.notices.push(async () => {
@@ -236,6 +242,7 @@ export async function expireUnpaidOrders(now = new Date()) {
       }
       await releaseReservations(tx, await tx.stockReservation.findMany({ where: { orderId: id, status: 'ACTIVE' } }), 'expired');
       await releaseCouponUse(tx, id);
+      await releaseWalletReservation(tx, id, 'the order expired');
       await tx.payment.updateMany({ where: { orderId: id, status: 'PENDING' }, data: { status: 'CANCELLED', failureReason: 'Stock hold expired' } });
       await tx.order.update({ where: { id }, data: { reservationExpiresAt: null } });
       await refreshMasterStatus(tx, id, SYSTEM, 'Payment not received in time');
@@ -292,6 +299,7 @@ export async function cancelOrder(orderId: string, opts: CancelOptions) {
     }
     if (!paid) {
       await releaseCouponUse(tx, orderId);
+      await releaseWalletReservation(tx, orderId, 'the order was cancelled', opts.actor);
       await tx.payment.updateMany({ where: { orderId, status: 'PENDING' }, data: { status: 'CANCELLED', failureReason: 'Order cancelled' } });
       await tx.order.update({ where: { id: orderId }, data: { reservationExpiresAt: null } });
     }
@@ -393,56 +401,7 @@ export async function changeStatus(vendorOrderId: string, to: OrderStatus, actor
   return updated;
 }
 
-// ───────────────────────────── refunds
-
-export interface RefundInput {
-  orderId: string;
-  vendorOrderId?: string | null;
-  paymentId?: string;
-  amountCents: number;
-  reason: string;
-  actor: Actor;
-}
-
-/** Records a refund (PENDING) against the order's completed payment; PayFast is called after commit. */
-export async function createRefund(tx: Tx, r: RefundInput) {
-  const payment = r.paymentId
-    ? await tx.payment.findUniqueOrThrow({ where: { id: r.paymentId } })
-    : await tx.payment.findFirst({ where: { orderId: r.orderId, status: { in: ['COMPLETE', 'PARTIALLY_REFUNDED'] } }, orderBy: { createdAt: 'asc' } });
-  if (!payment) throw conflict('This order has no completed payment to refund.');
-  const committed = await tx.refund.aggregate({ where: { paymentId: payment.id, status: { in: ['PENDING', 'COMPLETED'] } }, _sum: { amount: true } });
-  const left = toCents(payment.amount) - toCents(committed._sum.amount ?? 0);
-  if (r.amountCents <= 0) throw unprocessable('Enter a refund amount above zero.');
-  if (r.amountCents > left) throw unprocessable(`Only ${rand(fromCents(left))} of this payment can still be refunded.`);
-  return tx.refund.create({
-    data: { reference: newRefundReference(), paymentId: payment.id, orderId: r.orderId, vendorOrderId: r.vendorOrderId ?? null, amount: fromCents(r.amountCents), reason: r.reason.slice(0, 500), createdById: r.actor.id },
-  });
-}
-
-/** Sends a pending refund to PayFast and updates the payment and order. Safe to call again for a FAILED refund. */
-export async function processRefund(refundId: string) {
-  const refund = await prisma.refund.findUniqueOrThrow({ where: { id: refundId }, include: { payment: true, order: { include: { customer: { include: { user: true } } } } } });
-  if (refund.status === 'COMPLETED') return refund;
-  if (refund.status === 'FAILED') await prisma.refund.update({ where: { id: refund.id }, data: { status: 'PENDING', failureReason: null } });
-  const res = await requestRefund(refund.payment.providerPaymentId ?? refund.payment.reference, toCents(refund.amount), refund.reason);
-  if (!res.ok) {
-    return prisma.refund.update({ where: { id: refund.id }, data: { status: 'FAILED', failureReason: res.message ?? 'Refund failed' } });
-  }
-  const done = await prisma.$transaction(async (tx) => {
-    const r = await tx.refund.update({ where: { id: refund.id }, data: { status: 'COMPLETED', providerReference: res.providerReference ?? null, completedAt: new Date() } });
-    const pay = await tx.payment.update({ where: { id: refund.paymentId }, data: { amountRefunded: { increment: refund.amount } } });
-    const full = toCents(pay.amountRefunded) >= toCents(pay.amount);
-    await tx.payment.update({ where: { id: pay.id }, data: { status: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED' } });
-    // The order's payment state follows its first verified payment; refunding a duplicate payment does not change it.
-    const primary = await tx.payment.findFirst({ where: { orderId: refund.orderId, verifiedAt: { not: null } }, orderBy: { verifiedAt: 'asc' } });
-    if (!primary || primary.id === pay.id) {
-      await tx.order.update({ where: { id: refund.orderId }, data: { paymentState: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED' } });
-    }
-    return r;
-  });
-  const u = refund.order.customer.user;
-  await notify('refund.processed', { userId: u.id, email: refund.order.email }, { firstName: u.firstName, orderNumber: refund.order.orderNumber, amount: rand(refund.amount) }, `/account/orders/${refund.order.orderNumber}`);
-  return done;
-}
+// Refunds live in the finance module (one engine for returns, cancellations and disputes); re-exported for existing callers.
+export { createRefund, processRefund, type RefundInput } from '../finance/refunds';
 
 export type { Prisma };

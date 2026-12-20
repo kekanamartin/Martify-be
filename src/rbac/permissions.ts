@@ -67,8 +67,17 @@ export const PERMISSIONS = {
   'vendor.portal': { module: 'Vendor', description: 'Use Vendor Central for the own business' },
   'vendor.products.write': { module: 'Vendor', description: 'Add and edit own products and stock (approved vendors only)' },
   'vendor.orders': { module: 'Vendor', description: 'See and process the own sub-orders, reviews and sales reports' },
+  // Money (Module 4A)
+  'finance.read': { module: 'Finance', description: 'View wallets, the ledger, payouts, refunds and the reconciliation' },
+  'finance.manage': { module: 'Finance', description: 'Review and approve payouts, run reconciliation, send and decide refunds, adjust the Martify wallet' },
+  'commission.manage': { module: 'Finance', description: 'Change commission rules and Retail Point fees' },
+  'vendor.finance': { module: 'Vendor', description: 'See the own wallet, commissions, payouts and refunds' },
+  'earnings.self': { module: 'Delivery', description: 'See the own earnings (Retail Point and delivery partner)' },
+  'integrations.read': { module: 'Settings', description: 'See the API integrations page, webhook events and logs (keys stay masked)' },
+  'integrations.manage': { module: 'Settings', description: 'Create and revoke API clients and retry failed webhook handling' },
   // Customers (own account)
   'account.self': { module: 'Account', description: 'Manage the own profile and addresses' },
+  'wallet.self': { module: 'Account', description: 'See and use the own wallet' },
 } as const;
 export type PermissionKey = keyof typeof PERMISSIONS;
 
@@ -85,7 +94,7 @@ export const ROLES: Record<RoleKey, { name: string; description: string; isStaff
       'products.moderate', 'customers.read', 'customers.manage', 'website.manage', 'settings.read', 'warehouses.read',
       'orders.read', 'orders.manage', 'payments.read', 'promotions.manage', 'reviews.moderate', 'support.manage',
       'notifications.manage', 'retailpoints.manage', 'reports.read', 'privacy.manage',
-      'logistics.manage', 'returns.manage', 'reports.inventory',
+      'logistics.manage', 'returns.manage', 'reports.inventory', 'finance.read', 'integrations.read',
     ],
   },
   FINANCE_ADMIN: {
@@ -94,17 +103,17 @@ export const ROLES: Record<RoleKey, { name: string; description: string; isStaff
     isStaff: true,
     permissions: [
       'admin.dashboard', 'vendors.read', 'vendors.documents.read', 'vendors.bank.verify', 'settings.read', 'settings.commercial.write',
-      'orders.read', 'payments.read', 'payments.refund', 'reports.read', 'reports.inventory',
+      'orders.read', 'payments.read', 'payments.refund', 'reports.read', 'reports.inventory', 'finance.read', 'finance.manage', 'commission.manage', 'returns.manage', 'integrations.read',
     ],
   },
   WAREHOUSE_MANAGER: { name: 'Warehouse Manager', description: 'Assigned warehouse', isStaff: true, permissions: ['warehouse.portal', 'warehouse.inbound', 'warehouse.fulfil', 'warehouse.manage', 'reports.inventory'] },
   WAREHOUSE_PICKER: { name: 'Warehouse Picker / Packer', description: 'Picks and packs in the assigned warehouse', isStaff: true, permissions: ['warehouse.portal', 'warehouse.fulfil'] },
   WAREHOUSE_RECEIVER: { name: 'Warehouse Receiver', description: 'Receives deliveries in the assigned warehouse', isStaff: true, permissions: ['warehouse.portal', 'warehouse.inbound'] },
   DC_MANAGER: { name: 'DC Manager', description: 'Assigned distribution centre', isStaff: true, permissions: ['dc.portal', 'reports.inventory'] },
-  RETAIL_POINT_OPERATOR: { name: 'Retail Point Operator', description: 'Assigned branch', isStaff: true, permissions: ['retailpoint.portal', 'reports.inventory'] },
-  VENDOR: { name: 'Vendor', description: 'Own products and orders', isStaff: false, permissions: ['vendor.portal', 'vendor.products.write', 'vendor.orders'] },
-  DELIVERY_PARTNER: { name: 'Delivery Partner', description: 'Assigned shipments', isStaff: false, permissions: ['delivery.portal'] },
-  CUSTOMER: { name: 'Customer', description: 'Own profile and orders', isStaff: false, permissions: ['account.self'] },
+  RETAIL_POINT_OPERATOR: { name: 'Retail Point Operator', description: 'Assigned branch', isStaff: true, permissions: ['retailpoint.portal', 'reports.inventory', 'earnings.self'] },
+  VENDOR: { name: 'Vendor', description: 'Own products and orders', isStaff: false, permissions: ['vendor.portal', 'vendor.products.write', 'vendor.orders', 'vendor.finance'] },
+  DELIVERY_PARTNER: { name: 'Delivery Partner', description: 'Assigned shipments', isStaff: false, permissions: ['delivery.portal', 'earnings.self'] },
+  CUSTOMER: { name: 'Customer', description: 'Own profile and orders', isStaff: false, permissions: ['account.self', 'wallet.self'] },
 };
 
 /** Roles whose accounts always sign in with a second factor. */

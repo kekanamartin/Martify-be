@@ -324,6 +324,8 @@ model Vendor {
   coupons          Coupon[]
   promotions       Promotion[]
   invoices         Invoice[]
+  commissionRules  CommissionRule[]
+  settlements      Settlement[]
 
   @@index([status])
   @@map("vendors")
@@ -407,11 +409,12 @@ model Category {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  parent         Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
-  children       Category[]        @relation("CategoryTree")
-  products       Product[]
-  extraProducts  ProductCategory[]
-  vendorsMainCat Vendor[]
+  parent          Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children        Category[]        @relation("CategoryTree")
+  products        Product[]
+  extraProducts   ProductCategory[]
+  vendorsMainCat  Vendor[]
+  commissionRules CommissionRule[]
 
   @@index([parentId])
   @@map("categories")
@@ -1041,6 +1044,8 @@ model Order {
   deliveryFee          Decimal           @default(0) @map("delivery_fee") @db.Decimal(12, 2)
   vatTotal             Decimal           @default(0) @map("vat_total") @db.Decimal(12, 2)
   total                Decimal           @db.Decimal(12, 2)
+  /// Part of the total paid with wallet credit (Module 4A). The rest is paid through PayFast.
+  walletAmount         Decimal           @default(0) @map("wallet_amount") @db.Decimal(12, 2)
   totalWeightKg        Decimal           @default(0) @map("total_weight_kg") @db.Decimal(10, 3)
   couponId             String?           @map("coupon_id") @db.Uuid
   couponCode           String?           @map("coupon_code")
@@ -1131,6 +1136,8 @@ model VendorOrder {
   manifestParcels   ManifestParcel[]
   retailPointParcel RetailPointParcel?
   returns           ReturnRequest[]
+  commissionEntries CommissionEntry[]
+  ledgerLines       LedgerLine[]
 
   @@index([vendorId, createdAt])
   @@index([status])
@@ -1169,18 +1176,22 @@ model OrderItem {
   lineTotal        Decimal        @map("line_total") @db.Decimal(12, 2)
   commissionRate   Decimal        @default(0) @map("commission_rate") @db.Decimal(5, 2)
   commissionAmount Decimal        @default(0) @map("commission_amount") @db.Decimal(12, 2)
+  /// The commission rule that gave the rate (Module 4A), kept so the figure can be explained later.
+  commissionRuleId String?        @map("commission_rule_id") @db.Uuid
   vendorAmount     Decimal        @default(0) @map("vendor_amount") @db.Decimal(12, 2)
   weightKg         Decimal        @default(0) @map("weight_kg") @db.Decimal(10, 3)
   createdAt        DateTime       @default(now()) @map("created_at")
 
-  order         Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  vendorOrder   VendorOrder        @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
-  product       Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
-  promotionItem PromotionItem?     @relation(fields: [promotionItemId], references: [id], onDelete: SetNull)
-  reservations  StockReservation[]
-  review        ProductReview?
-  pickLines     PickLine[]
-  returnItems   ReturnItem[]
+  order             Order              @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  vendorOrder       VendorOrder        @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  promotionItem     PromotionItem?     @relation(fields: [promotionItemId], references: [id], onDelete: SetNull)
+  reservations      StockReservation[]
+  review            ProductReview?
+  pickLines         PickLine[]
+  returnItems       ReturnItem[]
+  refundItems       RefundItem[]
+  commissionEntries CommissionEntry[]
 
   @@index([orderId])
   @@index([vendorOrderId])
@@ -1288,24 +1299,60 @@ model PaymentNotification {
 model Refund {
   id                String       @id @default(uuid()) @db.Uuid
   reference         String       @unique
-  paymentId         String       @map("payment_id") @db.Uuid
+  /// The PayFast payment that is refunded (empty when the order was paid only with wallet credit).
+  paymentId         String?      @map("payment_id") @db.Uuid
   orderId           String       @map("order_id") @db.Uuid
   vendorOrderId     String?      @map("vendor_order_id") @db.Uuid
+  /// Total refunded to the customer (PayFast part plus wallet part).
   amount            Decimal      @db.Decimal(12, 2)
+  /// Part of the refund that goes to the customer's wallet (Module 4A).
+  walletAmount      Decimal      @default(0) @map("wallet_amount") @db.Decimal(12, 2)
+  /// ORIGINAL (back to the original payment method) or WALLET.
+  destination       String       @default("ORIGINAL")
   reason            String
   status            RefundStatus @default(PENDING)
   providerReference String?      @map("provider_reference")
   failureReason     String?      @map("failure_reason")
+  /// What the refund takes back from the vendor and from Martify (explains the ledger entries).
+  goodsAmount       Decimal      @default(0) @map("goods_amount") @db.Decimal(12, 2)
+  deliveryAmount    Decimal      @default(0) @map("delivery_amount") @db.Decimal(12, 2)
+  vendorReverse     Decimal      @default(0) @map("vendor_reverse") @db.Decimal(12, 2)
+  martifyReverse    Decimal      @default(0) @map("martify_reverse") @db.Decimal(12, 2)
+  commissionReverse Decimal      @default(0) @map("commission_reverse") @db.Decimal(12, 2)
+  /// Set when the refund came from a return, a dispute or a cancellation.
+  returnRequestId   String?      @unique @map("return_request_id") @db.Uuid
+  disputeId         String?      @map("dispute_id") @db.Uuid
   createdById       String?      @map("created_by_id") @db.Uuid
   createdAt         DateTime     @default(now()) @map("created_at")
   completedAt       DateTime?    @map("completed_at")
 
-  payment     Payment      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  order       Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  vendorOrder VendorOrder? @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+  payment       Payment?       @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  vendorOrder   VendorOrder?   @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+  items         RefundItem[]
+  returnRequest ReturnRequest? @relation(fields: [returnRequestId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([vendorOrderId])
   @@map("refunds")
+}
+
+/// Which units a refund pays for. The total over all refunds can never go above what was bought.
+model RefundItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  refundId         String  @map("refund_id") @db.Uuid
+  orderItemId      String  @map("order_item_id") @db.Uuid
+  quantity         Int
+  goodsAmount      Decimal @map("goods_amount") @db.Decimal(12, 2)
+  vendorAmount     Decimal @map("vendor_amount") @db.Decimal(12, 2)
+  commissionAmount Decimal @map("commission_amount") @db.Decimal(12, 2)
+
+  refund    Refund    @relation(fields: [refundId], references: [id], onDelete: Cascade)
+  orderItem OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+
+  @@index([refundId])
+  @@index([orderItemId])
+  @@map("refund_items")
 }
 
 /// Gap-free counters (invoice numbers). Incremented with a row lock inside the issuing transaction.
@@ -1834,6 +1881,8 @@ model RetailPointFee {
   returnRequestId String?            @map("return_request_id") @db.Uuid
   type            RetailPointFeeType
   amount          Decimal            @db.Decimal(12, 2)
+  /// Part of the fee taken back because the goods were returned and refunded (Module 4A).
+  reversedAmount  Decimal            @default(0) @map("reversed_amount") @db.Decimal(12, 2)
   createdById     String?            @map("created_by_id") @db.Uuid
   createdAt       DateTime           @default(now()) @map("created_at")
 
@@ -1908,6 +1957,7 @@ model ReturnRequest {
   order       Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
   vendorOrder VendorOrder  @relation(fields: [vendorOrderId], references: [id], onDelete: Cascade)
   items       ReturnItem[]
+  refund      Refund?
 
   @@index([status])
   @@index([vendorOrderId])
@@ -1928,4 +1978,348 @@ model ReturnItem {
 
   @@index([returnId])
   @@map("return_items")
+}
+
+// ═══════════════════════════════════════════════════════════ Module 4A: money
+
+enum WalletType {
+  CUSTOMER
+  VENDOR
+  RETAIL_POINT
+  DELIVERY_PARTNER
+  MARTIFY
+}
+
+enum LedgerBucket {
+  AVAILABLE
+  PENDING
+  RESERVED
+}
+
+/// One wallet per owner. The three balances are kept in step with the ledger lines in the same transaction
+/// and are checked against them by the reconciliation.
+model Wallet {
+  id         String     @id @default(uuid()) @db.Uuid
+  type       WalletType
+  /// Customer, vendor, Retail Point or delivery partner id (empty for the Martify wallet).
+  ownerId    String?    @map("owner_id") @db.Uuid
+  /// Unique key such as CUSTOMER:<id> or MARTIFY:MAIN.
+  ownerKey   String     @unique @map("owner_key")
+  available  Decimal    @default(0) @db.Decimal(14, 2)
+  pending    Decimal    @default(0) @db.Decimal(14, 2)
+  reserved   Decimal    @default(0) @db.Decimal(14, 2)
+  /// Customer wallets: how much of everything ever added came from top-ups (cannot be transferred or refunded).
+  topUpTotal Decimal    @default(0) @map("top_up_total") @db.Decimal(14, 2)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  lines LedgerLine[]
+
+  @@index([type])
+  @@map("wallets")
+}
+
+/// Append-only (a database trigger refuses updates and deletes). Mistakes are fixed with a reversing posting.
+model LedgerPosting {
+  id            String   @id @default(uuid()) @db.Uuid
+  /// Unique per business event, so replaying an event never posts twice.
+  reference     String   @unique
+  kind          String
+  description   String
+  sourceType    String   @map("source_type")
+  sourceId      String?  @map("source_id")
+  orderId       String?  @map("order_id") @db.Uuid
+  createdById   String?  @map("created_by_id") @db.Uuid
+  createdByRole String   @default("SYSTEM") @map("created_by_role")
+  reversesId    String?  @unique @map("reverses_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  lines LedgerLine[]
+
+  @@index([sourceType, sourceId])
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("ledger_postings")
+}
+
+model LedgerLine {
+  id            String        @id @default(uuid()) @db.Uuid
+  postingId     String        @map("posting_id") @db.Uuid
+  walletId      String?       @map("wallet_id") @db.Uuid
+  bucket        LedgerBucket?
+  /// PAYFAST or BANK: money outside the wallets. Exactly one of wallet or external is set.
+  external      String?
+  /// DEBIT takes money out of the account, CREDIT puts money into it.
+  direction     String
+  amount        Decimal       @db.Decimal(14, 2)
+  memo          String?
+  vendorOrderId String?       @map("vendor_order_id") @db.Uuid
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  posting     LedgerPosting @relation(fields: [postingId], references: [id], onDelete: Restrict)
+  wallet      Wallet?       @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  vendorOrder VendorOrder?  @relation(fields: [vendorOrderId], references: [id], onDelete: SetNull)
+
+  @@index([walletId, bucket, createdAt])
+  @@index([postingId])
+  @@index([vendorOrderId])
+  @@map("ledger_lines")
+}
+
+/// Commission rate for a category and/or vendor from a date on. Old rules stay (effectiveTo is filled in) so history is kept.
+model CommissionRule {
+  id            String    @id @default(uuid()) @db.Uuid
+  /// Top-level category (empty = every category).
+  categoryId    String?   @map("category_id") @db.Uuid
+  /// Vendor this rule is for (empty = every vendor).
+  vendorId      String?   @map("vendor_id") @db.Uuid
+  ratePct       Decimal   @map("rate_pct") @db.Decimal(5, 2)
+  effectiveFrom DateTime  @map("effective_from")
+  effectiveTo   DateTime? @map("effective_to")
+  note          String?
+  createdById   String?   @map("created_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  vendor   Vendor?   @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+
+  @@index([categoryId, vendorId, effectiveFrom])
+  @@map("commission_rules")
+}
+
+/// Commission earned on a delivered item (or taken back on a refund, with a negative amount). Explains itself.
+model CommissionEntry {
+  id               String   @id @default(uuid()) @db.Uuid
+  /// SALE or REVERSAL.
+  kind             String
+  orderId          String   @map("order_id") @db.Uuid
+  vendorOrderId    String   @map("vendor_order_id") @db.Uuid
+  vendorId         String   @map("vendor_id") @db.Uuid
+  orderItemId      String   @map("order_item_id") @db.Uuid
+  refundId         String?  @map("refund_id") @db.Uuid
+  ruleId           String?  @map("rule_id") @db.Uuid
+  /// Words: "Electronics rule from 1 Jan 2026", "Vendor rule", "Default rate".
+  ruleLabel        String   @map("rule_label")
+  quantity         Int
+  ratePct          Decimal  @map("rate_pct") @db.Decimal(5, 2)
+  /// The amount the rate was applied to (VAT included).
+  baseAmount       Decimal  @map("base_amount") @db.Decimal(12, 2)
+  /// Commission including VAT; negative for a reversal.
+  commissionAmount Decimal  @map("commission_amount") @db.Decimal(12, 2)
+  /// VAT inside the commission (0 while Martify is not VAT registered).
+  commissionVat    Decimal  @default(0) @map("commission_vat") @db.Decimal(12, 2)
+  /// VAT inside the sale, for VAT-registered vendors.
+  salesVat         Decimal  @default(0) @map("sales_vat") @db.Decimal(12, 2)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  orderItem   OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  vendorOrder VendorOrder @relation(fields: [vendorOrderId], references: [id], onDelete: Restrict)
+
+  @@unique([orderItemId, kind, refundId])
+  @@index([vendorId, createdAt])
+  @@map("commission_entries")
+}
+
+enum PayoutRunStatus {
+  DRAFT
+  APPROVED
+  PAID
+  CANCELLED
+}
+
+enum SettlementStatus {
+  CREATED
+  APPROVED
+  PAID
+  CARRIED_OVER
+  ON_HOLD
+}
+
+model PayoutRun {
+  id           String          @id @default(uuid()) @db.Uuid
+  /// e.g. PO-26-000001
+  reference    String          @unique
+  status       PayoutRunStatus @default(DRAFT)
+  /// Orders delivered on or before this time are included.
+  cutoffAt     DateTime        @map("cutoff_at")
+  createdById  String?         @map("created_by_id") @db.Uuid
+  approvedById String?         @map("approved_by_id") @db.Uuid
+  approvedAt   DateTime?       @map("approved_at")
+  paidAt       DateTime?       @map("paid_at")
+  createdAt    DateTime        @default(now()) @map("created_at")
+
+  settlements Settlement[]
+
+  @@index([status, createdAt])
+  @@map("payout_runs")
+}
+
+model Settlement {
+  id               String           @id @default(uuid()) @db.Uuid
+  /// e.g. STL-26-000001
+  reference        String           @unique
+  runId            String           @map("run_id") @db.Uuid
+  vendorId         String           @map("vendor_id") @db.Uuid
+  status           SettlementStatus @default(CREATED)
+  /// Sales paid out (vendor share after commission), refunds taken back and other changes. netAmount is the sum.
+  salesAmount      Decimal          @default(0) @map("sales_amount") @db.Decimal(14, 2)
+  commissionAmount Decimal          @default(0) @map("commission_amount") @db.Decimal(14, 2)
+  commissionVat    Decimal          @default(0) @map("commission_vat") @db.Decimal(14, 2)
+  salesVat         Decimal          @default(0) @map("sales_vat") @db.Decimal(14, 2)
+  refundAmount     Decimal          @default(0) @map("refund_amount") @db.Decimal(14, 2)
+  otherAmount      Decimal          @default(0) @map("other_amount") @db.Decimal(14, 2)
+  netAmount        Decimal          @default(0) @map("net_amount") @db.Decimal(14, 2)
+  vatRegistered    Boolean          @default(false) @map("vat_registered")
+  bankVerified     Boolean          @default(false) @map("bank_verified")
+  /// Why nothing is paid this week (below the minimum, bank not verified).
+  note             String?
+  paidReference    String?          @map("paid_reference")
+  paidAt           DateTime?        @map("paid_at")
+  paidById         String?          @map("paid_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at")
+
+  run    PayoutRun        @relation(fields: [runId], references: [id], onDelete: Restrict)
+  vendor Vendor           @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  lines  SettlementLine[]
+
+  @@unique([runId, vendorId])
+  @@index([vendorId, createdAt])
+  @@map("settlements")
+}
+
+model SettlementLine {
+  id            String  @id @default(uuid()) @db.Uuid
+  settlementId  String  @map("settlement_id") @db.Uuid
+  vendorOrderId String? @map("vendor_order_id") @db.Uuid
+  /// SALE, REFUND or OTHER.
+  kind          String
+  description   String
+  amount        Decimal @db.Decimal(14, 2)
+
+  settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@index([settlementId])
+  @@index([vendorOrderId])
+  @@map("settlement_lines")
+}
+
+enum TopUpStatus {
+  PENDING
+  COMPLETE
+  FAILED
+  CANCELLED
+}
+
+/// A wallet top-up through PayFast. The money is non-transferable and non-refundable.
+model WalletTopUp {
+  id                String      @id @default(uuid()) @db.Uuid
+  customerId        String      @map("customer_id") @db.Uuid
+  reference         String      @unique
+  mode              String
+  amount            Decimal     @db.Decimal(12, 2)
+  feeAmount         Decimal?    @map("fee_amount") @db.Decimal(12, 2)
+  status            TopUpStatus @default(PENDING)
+  providerPaymentId String?     @unique @map("provider_payment_id")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  completedAt       DateTime?   @map("completed_at")
+
+  @@index([customerId, createdAt])
+  @@map("wallet_top_ups")
+}
+
+enum DisputeStatus {
+  OPEN
+  REFUNDED
+  PARTIALLY_REFUNDED
+  REJECTED
+}
+
+/// A support ticket about an order that needs a money decision.
+model Dispute {
+  id            String        @id @default(uuid()) @db.Uuid
+  ticketId      String        @unique @map("ticket_id") @db.Uuid
+  orderId       String        @map("order_id") @db.Uuid
+  vendorOrderId String?       @map("vendor_order_id") @db.Uuid
+  status        DisputeStatus @default(OPEN)
+  decisionNote  String?       @map("decision_note")
+  refundId      String?       @map("refund_id") @db.Uuid
+  decidedById   String?       @map("decided_by_id") @db.Uuid
+  decidedAt     DateTime?     @map("decided_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  @@index([status])
+  @@map("disputes")
+}
+
+/// The result of each reconciliation check (nightly job or run by finance staff).
+model ReconciliationRun {
+  id              String   @id @default(uuid()) @db.Uuid
+  ok              Boolean
+  /// Largest difference found, in cents (0 when everything agrees).
+  differenceCents BigInt   @default(0) @map("difference_cents")
+  details         Json
+  ranById         String?  @map("ran_by_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("reconciliation_runs")
+}
+
+// ───────────────────────────── Module 4B: retention, integrations, API clients
+
+/// One run of the never-used-accounts clean-up (also a dry run). Holds what was found and removed, with masked emails.
+model RetentionRun {
+  id        String   @id @default(uuid()) @db.Uuid
+  job       String
+  dryRun    Boolean  @map("dry_run")
+  cutoff    DateTime
+  found     Int
+  removed   Int
+  /// [{ userId, email (masked), createdAt, action: "would_remove" | "removed" | "kept", why? }]
+  items     Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([job, createdAt])
+  @@map("retention_runs")
+}
+
+/// A key for one of Martify's own devices or systems. Only a hash is stored; the key is shown once when it is made.
+model ApiClient {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  /// First characters of the key, safe to show (mfy_ab12cd34).
+  prefix      String    @unique
+  keyHash     String    @unique @map("key_hash")
+  scopes      String[]
+  createdById String?   @map("created_by_id") @db.Uuid
+  lastUsedAt  DateTime? @map("last_used_at")
+  revokedAt   DateTime? @map("revoked_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@map("api_clients")
+}
+
+/// Everything that came in from, or went out to, a connected service (PayFast, Shipday, email, SMS): what, when, and what happened.
+model IntegrationLog {
+  id            String    @id @default(uuid()) @db.Uuid
+  provider      String
+  /// IN (a webhook or notification we received) or OUT (a call we made).
+  direction     String
+  event         String
+  /// RECEIVED | PROCESSED | IGNORED | REJECTED | FAILED
+  status        String
+  /// Order, payment or tracking number the event is about.
+  reference     String?
+  /// What the sender told us, with secrets and tokens removed.
+  payload       Json?
+  detail        String?
+  attempts      Int       @default(1)
+  lastAttemptAt DateTime? @map("last_attempt_at")
+  retriedById   String?   @map("retried_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([provider, createdAt])
+  @@index([status, createdAt])
+  @@index([reference])
+  @@map("integration_logs")
 }

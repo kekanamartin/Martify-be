@@ -9,7 +9,8 @@ import { getSettings } from '../../services/settings';
 import { notify } from '../../services/notifications';
 import { cancelOrder } from './orders';
 import { findInvoice, invoiceView, renderInvoicePdf } from './invoices';
-import { exportUserData } from './privacy';
+import { exportUserData, walletBeforeDeletion } from './privacy';
+import { rand } from './common';
 import { DELIVERED_STATUSES, ORDER_GROUPS, PAID_STATUSES, STATUS_ORDER } from './status';
 import { actorFrom, customerFor, newTicketReference, wasPaid } from './common';
 import { orderDetailView, orderInclude, orderListInclude, orderSummaryView } from './views';
@@ -198,16 +199,18 @@ r.get('/data-export', self, asyncHandler(async (req, res) => {
 
 r.get('/delete-request', self, asyncHandler(async (req, res) => {
   const d = await prisma.dataDeletionRequest.findFirst({ where: { userId: req.user!.id }, orderBy: { createdAt: 'desc' } });
-  res.json({ request: d ? { id: d.id, status: d.status, processAfter: d.processAfter.toISOString(), createdAt: d.createdAt.toISOString(), outcome: d.outcome } : null });
+  res.json({ request: d ? { id: d.id, status: d.status, processAfter: d.processAfter.toISOString(), createdAt: d.createdAt.toISOString(), outcome: d.outcome } : null, wallet: await walletBeforeDeletion(req.user!.id) });
 }));
 
-const deleteSchema = z.object({ password: z.string().min(1, 'Enter your password to confirm.'), reason: z.string().trim().max(500).optional() });
+const deleteSchema = z.object({ password: z.string().min(1, 'Enter your password to confirm.'), reason: z.string().trim().max(500).optional(), acknowledgeWallet: z.boolean().optional() });
 
 /** Asks for the account to be deleted after the grace period in settings (can be cancelled until then). */
 r.post('/delete-request', self, validate(deleteSchema), asyncHandler(async (req, res) => {
   const u = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
   if (!(await bcrypt.compare(req.body.password, u.passwordHash))) throw unprocessable('That password is not correct.', { fields: { password: 'Incorrect password.' } });
   if (await prisma.dataDeletionRequest.findFirst({ where: { userId: u.id, status: 'PENDING' } })) throw conflict('You already asked for your account to be deleted.');
+  const wallet = await walletBeforeDeletion(u.id);
+  if (wallet.available > 0 && !req.body.acknowledgeWallet) throw unprocessable(`You still have ${rand(wallet.available)} in your Martify wallet. Wallet credit cannot be paid out as cash and is lost when the account is deleted. Spend it first, or confirm that you understand.`, { fields: { acknowledgeWallet: 'Please confirm.' } });
   const active = await prisma.vendorOrder.count({
     where: { order: { customer: { userId: u.id } }, status: { in: PAID_STATUSES.filter((s) => !DELIVERED_STATUSES.includes(s) && s !== 'REFUNDED') } },
   });

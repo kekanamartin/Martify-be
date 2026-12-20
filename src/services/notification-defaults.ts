@@ -66,8 +66,26 @@ const BASE_TEMPLATES: TemplateDef[] = [
   {
     key: 'refund.processed', name: 'Refund sent', description: 'Sent when a refund is sent to PayFast.',
     subject: 'Refund of {{amount}} for {{orderNumber}}',
-    body: 'Hi {{firstName}},\n\nWe refunded {{amount}} for order {{orderNumber}} to your original payment method. Banks usually show it within 3 to 10 business days.\n\nMartify',
-    variables: ['firstName', 'orderNumber', 'amount'],
+    body: 'Hi {{firstName}},\n\nWe refunded {{amount}} for order {{orderNumber}} {{destination}}. If it went back to your card or bank, it usually shows within 3 to 10 business days.\n\nMartify',
+    variables: ['firstName', 'orderNumber', 'amount', 'destination'],
+  },
+  {
+    key: 'vendor.refund_issued', name: 'Refund on a vendor order', description: 'Sent to the vendor when goods are returned and refunded.',
+    subject: 'Refund on order {{subOrderNumber}}',
+    body: 'Hi {{vendorName}},\n\nA customer was refunded {{amount}} for parcel {{subOrderNumber}} ({{reason}}). Your share of the refund, {{vendorShare}}, is taken from your Martify balance. Commission on the refunded items is given back to you.\n\nSee it in Vendor Central: {{vendorLink}}\n\nMartify Seller Team',
+    variables: ['vendorName', 'subOrderNumber', 'amount', 'reason', 'vendorShare', 'vendorLink'],
+  },
+  {
+    key: 'wallet.topup_done', name: 'Wallet top-up received', description: 'Sent when a wallet top-up is paid.',
+    subject: 'R{{amount}} added to your Martify wallet',
+    body: 'Hi {{firstName}},\n\nWe added {{amount}} to your Martify wallet. Your new balance is {{balance}}. Top-ups can only be used to pay for Martify orders. They cannot be sent to other accounts or paid out as cash.\n\nMartify',
+    variables: ['firstName', 'amount', 'balance'],
+  },
+  {
+    key: 'payout.paid', name: 'Payout paid', description: 'Sent to the vendor when a payout is marked as paid.',
+    subject: 'Your Martify payout of {{amount}}',
+    body: 'Hi {{vendorName}},\n\nWe paid {{amount}} to your bank account (reference {{reference}}). The statement is in Vendor Central: {{vendorLink}}\n\nMartify Finance',
+    variables: ['vendorName', 'amount', 'reference', 'vendorLink'],
   },
   {
     key: 'vendor.new_order', name: 'New order for a vendor', description: 'Sent to the vendor when a paid sub-order arrives.',

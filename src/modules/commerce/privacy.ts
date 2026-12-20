@@ -5,6 +5,8 @@ import { logger } from '../../lib/logger';
 import { getSettings } from '../../services/settings';
 import { audit } from '../../services/audit';
 import type { Request } from 'express';
+import { hasRetainedRecords } from '../../jobs/delete-unused-accounts';
+import { fromCents, toCents } from './pricing';
 
 /**
  * POPIA tools: "download my data" and "delete my account".
@@ -43,6 +45,11 @@ export async function exportUserData(userId: string) {
     },
   });
   const newsletter = await prisma.newsletterSubscriber.findUnique({ where: { email: user.email } });
+  const cid = user.customer?.id ?? null;
+  const wallet = cid ? await prisma.wallet.findUnique({ where: { ownerKey: `CUSTOMER:${cid}` } }) : null;
+  const walletLines = wallet ? await prisma.ledgerLine.findMany({ where: { walletId: wallet.id }, orderBy: { createdAt: 'asc' }, include: { posting: { select: { description: true, reference: true, kind: true } } } }) : [];
+  const topUps = cid ? await prisma.walletTopUp.findMany({ where: { customerId: cid }, select: { reference: true, amount: true, status: true, createdAt: true } }) : [];
+  const disputes = cid ? await prisma.dispute.findMany({ where: { orderId: { in: (user.customer?.orders ?? []).map((o) => o.id) } }, select: { status: true, decisionNote: true, createdAt: true, decidedAt: true } }) : [];
   const { passwordHash: _p, ...profile } = user;
   return {
     exportedAt: new Date().toISOString(),
@@ -57,6 +64,9 @@ export async function exportUserData(userId: string) {
     notifications: user.notifications,
     signIns: user.sessions,
     newsletter,
+    wallet: wallet ? { available: Number(wallet.available), reserved: Number(wallet.reserved), pending: Number(wallet.pending), statement: walletLines.map((l) => ({ at: l.createdAt, what: l.posting.description, reference: l.posting.reference, direction: l.direction === 'CREDIT' ? 'in' : 'out', amount: Number(l.amount) })) } : null,
+    walletTopUps: topUps,
+    disputes,
     deletionRequests: user.deletionRequests,
   };
 }
@@ -69,7 +79,8 @@ export async function processDeletion(requestId: string, req: Request | null = n
   const s = await getSettings(['retention.financial_records_years']);
   const years = Number(s['retention.financial_records_years'] ?? 5);
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, include: { customer: { include: { _count: { select: { orders: true } } } } } });
-  const hasOrders = (user.customer?._count.orders ?? 0) > 0;
+  // Orders, payments, refunds and anything that moved money through the wallet must be kept for the retention years.
+  const hasOrders = (user.customer?._count.orders ?? 0) > 0 || (await hasRetainedRecords(userId));
   const placeholderEmail = `deleted-${user.id}@deleted.martify.invalid`;
   let outcome: string;
   await prisma.$transaction(async (tx) => {
@@ -100,7 +111,7 @@ export async function processDeletion(requestId: string, req: Request | null = n
           emailVerifiedAt: null, mobileVerifiedAt: null, marketingConsent: false, twoFactorEnabled: false,
         },
       });
-      outcome = `Personal information deleted. Order, payment and invoice records are kept for ${years} years without contact details, as tax law requires.`;
+      outcome = `Personal information deleted. Order, payment, invoice and wallet records are kept for ${years} years without contact details, as tax law requires.`;
     }
     await tx.dataDeletionRequest.update({ where: { id: requestId }, data: { status: 'COMPLETED', processedAt: new Date(), outcome, email: placeholderEmail } });
     await audit(req, 'privacy.account_deleted', 'user', userId, null, { requestId, hadOrders: hasOrders }, tx);
@@ -121,4 +132,12 @@ export async function processDueDeletions(now = new Date()) {
     }
   }
   return { processed: done };
+}
+
+/** What a customer must know before asking for deletion: wallet credit is not paid out as cash and goes with the account. */
+export async function walletBeforeDeletion(userId: string) {
+  const c = await prisma.customer.findUnique({ where: { userId } });
+  if (!c) return { available: 0 };
+  const w = await prisma.wallet.findUnique({ where: { ownerKey: `CUSTOMER:${c.id}` } });
+  return { available: fromCents(toCents(w?.available ?? 0)) };
 }

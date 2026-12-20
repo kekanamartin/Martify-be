@@ -8,6 +8,7 @@ import { logger } from './lib/logger';
 import { localRoot } from './services/storage';
 import { authenticate } from './middleware/authenticate';
 import { apiLimiter } from './middleware/rate-limit';
+import { originGuard } from './middleware/origin-guard';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
 import authRoutes from './modules/auth/routes';
 import catalogueRoutes from './modules/catalogue/routes';
@@ -38,6 +39,14 @@ import './modules/admin/catalogue';
 import './modules/admin/people';
 import './modules/admin/settings';
 import './modules/admin/commerce';
+import './modules/finance/admin-routes';
+import './modules/reports/routes';
+import './modules/admin/retention';
+import './modules/admin/integrations';
+import { integrationApiRoutes } from './modules/integrations/routes';
+import './modules/finance/events';
+import { vendorReportRoutes } from './modules/reports/routes';
+import { walletRoutes, vendorFinanceRoutes, earningsRoutes, disputeRoutes } from './modules/finance/routes';
 
 export const API_PREFIX = '/api/v1';
 
@@ -58,8 +67,18 @@ export function createApp() {
       autoLogging: { ignore: (req) => req.url === `${API_PREFIX}/health` },
     }),
   );
-  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-  app.use(cors({ origin: env.CORS_ORIGINS.split(',').map((o) => o.trim()), credentials: true }));
+  const allowedOrigins = env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
+  app.use(helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    // The API only sends JSON and files: nothing on it may be framed, scripted or embedded.
+    contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'none'"], formAction: ["'none'"] } },
+    referrerPolicy: { policy: 'no-referrer' },
+    hsts: isProd ? { maxAge: 31_536_000, includeSubDomains: true } : false,
+  }));
+  app.use((_req, res, next) => { res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()'); next(); });
+  // Only the configured websites may call the API from a browser.
+  app.use(cors({ origin: (origin, cb) => cb(null, !origin || allowedOrigins.includes(origin)), credentials: true, methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], maxAge: 600 }));
+  app.use(originGuard(allowedOrigins));
   app.use(express.json({ limit: '1mb' }));
   // Keep the raw form body: the PayFast ITN signature is checked against the fields exactly as sent.
   app.use(express.urlencoded({ extended: false, limit: '1mb', verify: (req, _res, buf) => { (req as unknown as { rawBody?: string }).rawBody = buf.toString('utf8'); } }));
@@ -76,6 +95,10 @@ export function createApp() {
     // Module 3: warehouses, logistics, Retail Points, returns, drivers, Shipday webhook, inventory reports
     warehouseRoutes, fulfilmentRoutes, warehouseReturnRoutes, vendorInboundRoutes, dcRoutes, retailPointRoutes, retailPointReturnRoutes,
     accountReturnRoutes, customerLogisticsRoutes, driverRoutes, webhookRoutes, inventoryReportRoutes,
+    // Module 4A: wallets, commissions, payouts, refunds
+    walletRoutes, vendorFinanceRoutes, earningsRoutes, disputeRoutes,
+    // Module 4B
+    vendorReportRoutes, integrationApiRoutes,
   ];
   for (const r of routers) {
     api.use(r.prefix || '/', r.router);

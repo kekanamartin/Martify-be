@@ -23,6 +23,13 @@ async function main() {
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 }
 
+// Nothing that goes wrong may disappear: log it with the full error before the process decides what to do.
+process.on('unhandledRejection', (reason) => logger.error({ err: reason }, 'unhandled promise rejection'));
+process.on('uncaughtException', (err) => {
+  logger.fatal({ err }, 'uncaught exception');
+  process.exit(1);
+});
+
 main().catch((err) => {
   logger.fatal({ err }, 'failed to start');
   process.exit(1);

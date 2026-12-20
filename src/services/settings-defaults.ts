@@ -33,7 +33,7 @@ export const DEFAULT_CATEGORY_COMMISSION: Record<string, number> = {
 };
 
 export const SETTING_DEFAULTS: SettingDef[] = [
-  { key: 'commission.category_rates', group: 'commission', label: 'Commission by category (%)', description: 'Percentage of the selling price, by top-level category.', type: 'json', value: DEFAULT_CATEGORY_COMMISSION, isPublic: true },
+  { key: 'commission.category_rates', group: 'commission', label: 'Starting commission by category (%)', description: 'Only used to fill the Commissions page the first time. Live rates, with their history, are changed on the Commissions page.', type: 'json', value: DEFAULT_CATEGORY_COMMISSION, isPublic: true },
   { key: 'commission.default_rate', group: 'commission', label: 'Default commission (%)', description: 'Used for categories without their own rate.', type: 'percent', value: 12, isPublic: true },
   { key: 'commission.vendor_monthly_fee', group: 'commission', label: 'Vendor monthly fee (R)', type: 'money', value: 0, isPublic: true },
 
@@ -93,9 +93,14 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'payout.frequency', group: 'payout', label: 'Payout schedule', type: 'text', value: 'Weekly', isPublic: true },
   { key: 'payout.clearance_days', group: 'payout', label: 'Days after delivery before funds are paid out', type: 'number', value: 7, isPublic: true },
   { key: 'payout.minimum', group: 'payout', label: 'Minimum payout (R)', type: 'money', value: 100, isPublic: true },
+  { key: 'payout.run_weekday', group: 'payout', label: 'Payout run day (1 = Monday … 7 = Sunday)', type: 'number', value: 5 },
+  { key: 'delivery.courier_cost', group: 'delivery', label: 'What Martify pays a delivery partner per home delivery (R)', description: '0 means the courier is paid outside the platform and nothing is recorded.', type: 'money', value: 0 },
 
   { key: 'returns.change_of_mind_days', group: 'returns', label: 'Change-of-mind return window (days)', type: 'number', value: 7, isPublic: true },
   { key: 'returns.faulty_months', group: 'returns', label: 'Faulty goods return window (months)', type: 'number', value: 6, isPublic: true },
+  { key: 'returns.refund_destination', group: 'returns', label: 'Where refunds go', description: 'ORIGINAL sends the money back to how the customer paid. WALLET puts every refund in the customer wallet.', type: 'text', value: 'ORIGINAL' },
+  { key: 'returns.refund_delivery_on_change_of_mind', group: 'returns', label: 'Refund the delivery fee on a change-of-mind return', type: 'boolean', value: false },
+  { key: 'returns.card_refund_days', group: 'returns', label: 'Days a payment can be refunded to the card or bank', description: 'After this the refund goes to the wallet instead.', type: 'number', value: 180 },
 
   { key: 'wallet.top_up_enabled', group: 'wallet', label: 'Wallet top-ups switched on', description: 'Stays off until the Reserve Bank reply.', type: 'boolean', value: false, isPublic: true },
   { key: 'wallet.max_balance', group: 'wallet', label: 'Wallet top-up limit (R)', type: 'money', value: 20000, isPublic: true },
@@ -117,6 +122,7 @@ export const SETTING_DEFAULTS: SettingDef[] = [
   { key: 'support.ticket_categories', group: 'support', label: 'Support ticket categories', type: 'json', isPublic: true, value: ['Order and delivery', 'Payment', 'Returns and refunds', 'Product question', 'Account', 'Other'] },
 
   { key: 'retention.unused_account_months', group: 'retention', label: 'Delete never-used accounts after (months)', type: 'number', value: 6 },
+  { key: 'retention.unused_accounts_dry_run', group: 'retention', label: 'Never-used accounts: only list them, do not delete', description: 'While this is on, the nightly clean-up only writes down what it would remove. Switch it off when you are happy with the list.', type: 'boolean', value: true },
   { key: 'retention.financial_records_years', group: 'retention', label: 'Keep order and financial records for (years)', type: 'number', value: 5 },
   { key: 'retention.deletion_grace_days', group: 'retention', label: 'Days before a delete-my-account request is carried out', description: 'The customer can cancel the request during this time.', type: 'number', value: 7, isPublic: true },
 

@@ -8,6 +8,10 @@ import { checkCoupon, claimCouponUse, couponInput, promoPrices, type PromoPrice 
 import { reserveLine } from './stock';
 import { chooseWarehouse } from '../logistics/warehouse-choice';
 import { buildRedirect } from './payfast';
+import { confirmPayment } from './orders';
+import { reserveWalletForOrder } from '../finance/postings';
+import { walletShare } from '../finance/wallets';
+import { ruleResolver } from '../finance/commissions';
 import { newOrderNumber, newPaymentReference, newTrackingNumber, productWhere, rand, isUuid, type Tx } from './common';
 import { env } from '../../config/env';
 
@@ -48,6 +52,8 @@ type LoadedProduct = Product & { vendor: Vendor; images: ProductImage[]; variant
 
 export interface BuiltLine {
   key: string;
+  /** The commission rule that gave the rate (empty for the default rate). */
+  ruleId: string | null;
   product: LoadedProduct;
   variant: ProductVariant | null;
   quantity: number;
@@ -60,21 +66,6 @@ export interface BuiltLine {
 /** Units that can be bought now: vendor-held stock, or free warehouse stock for warehouse-fulfilled products. */
 export const availableStock = (p: LoadedProduct) =>
   p.fulfilment === 'WAREHOUSE' ? p.inventory.reduce((s, i) => s + Math.max(0, i.quantityOnHand - i.quantityReserved), 0) : p.stockQuantity;
-
-async function commissionRates() {
-  const [cats, s] = await Promise.all([
-    prisma.category.findMany({ select: { id: true, parentId: true, slug: true } }),
-    getSettings(['commission.category_rates', 'commission.default_rate']),
-  ]);
-  const byId = new Map(cats.map((c) => [c.id, c]));
-  const rates = (s['commission.category_rates'] ?? {}) as Record<string, number>;
-  const def = Number(s['commission.default_rate'] ?? 0);
-  return (categoryId: string) => {
-    let c = byId.get(categoryId);
-    while (c?.parentId) c = byId.get(c.parentId);
-    return c ? (rates[c.slug] ?? def) : def;
-  };
-}
 
 /**
  * Loads and prices the requested items with today's prices, promotions and stock. Never trusts
@@ -94,7 +85,7 @@ export async function buildLines(items: CartRequestItem[], rules: CheckoutRules,
   });
   const find = (id: string) => products.find((p) => p.id === id || p.slug === id);
   const promos = await promoPrices(products.map((p) => p.id), now);
-  const rateFor = await commissionRates();
+  const resolve = await ruleResolver(now);
   const out: BuiltLine[] = [];
   for (const it of list) {
     const product = find(it.productId);
@@ -108,12 +99,14 @@ export async function buildLines(items: CartRequestItem[], rules: CheckoutRules,
     else if (it.quantity > rules.maxQtyPerLine) problem = `You can buy up to ${rules.maxQtyPerLine} of one product per order.`;
     else if (available <= 0) problem = 'Sold out.';
     else if (it.quantity > available) problem = `Only ${available} left.`;
+    const rule = resolve(product.vendorId, product.categoryId);
     const promo = promos.get(product.id) ?? null;
     const listPrice = variant?.price != null ? Number(variant.price) : Number(product.effectivePrice);
     const usePromo = promo && promo.price < listPrice && (promo.remaining == null || promo.remaining >= it.quantity) ? promo : null;
     const unitPrice = usePromo ? usePromo.price : listPrice;
     out.push({
       key: `${product.slug}${variant ? `:${variant.id}` : ''}`,
+      ruleId: rule.ruleId,
       product,
       variant,
       quantity: it.quantity,
@@ -125,7 +118,7 @@ export async function buildLines(items: CartRequestItem[], rules: CheckoutRules,
         vendorId: product.vendorId,
         groupKey: `${product.vendorId}:${product.fulfilment}`,
         vatRegistered: product.vendor.vatRegistered && product.vatApplicable,
-        commissionRatePct: rateFor(product.categoryId),
+        commissionRatePct: rule.ratePct,
         unitListCents: toCents(listPrice),
         unitPriceCents: toCents(unitPrice),
         quantity: it.quantity,
@@ -251,6 +244,8 @@ export function quoteView(qt: Quote, method: Method) {
 
 export interface PlaceOrderInput extends QuoteInput {
   acceptTerms: true;
+  /** Wallet credit to use, in rand. Leave out to pay everything through PayFast. */
+  walletAmount?: number;
 }
 
 /** The customer's cart items (server copy). */
@@ -294,6 +289,7 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
   }
   const { totals, lines, rules } = qt;
   const expiresAt = new Date(Date.now() + rules.holdMinutes * 60_000);
+  const walletCents = await walletShare(customer.id, totals.totalCents, input.walletAmount);
   const lineByKey = new Map(lines.map((l) => [l.input.key, l]));
 
   const order = await prisma.$transaction(
@@ -391,6 +387,7 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
               vatAmount: fromCents(pl.vatCents),
               lineTotal: fromCents(pl.lineTotalCents),
               commissionRate: pl.commissionRatePct,
+              commissionRuleId: bl.ruleId,
               commissionAmount: fromCents(pl.commissionCents),
               vendorAmount: fromCents(pl.vendorAmountCents),
               weightKg: pl.weightKg,
@@ -408,13 +405,21 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
       if (qt.coupon?.couponId) {
         await tx.couponRedemption.create({ data: { couponId: qt.coupon.couponId, customerId: customer.id, orderId: created.id, amount: fromCents(totals.discountCents) } });
       }
-      const payment = await tx.payment.create({ data: { orderId: created.id, mode: env.PAYFAST_MODE, reference: newPaymentReference(), amount: fromCents(totals.totalCents) } });
-      return { ...created, payment };
+      if (walletCents > 0) await reserveWalletForOrder(tx, { id: created.id, orderNumber: created.orderNumber, customerId: customer.id }, walletCents, { id: user.id, role: 'CUSTOMER' });
+      const payment = await tx.payment.create({
+        data: { orderId: created.id, provider: walletCents >= totals.totalCents ? 'wallet' : 'payfast', mode: walletCents >= totals.totalCents ? 'wallet' : env.PAYFAST_MODE, reference: newPaymentReference(), amount: fromCents(totals.totalCents - walletCents) },
+      });
+      return { ...created, walletAmount: fromCents(walletCents), payment };
     },
     { timeout: 30_000, maxWait: 10_000 },
   );
 
   await notify('order.placed', { userId: user.id, email: user.email }, { firstName: user.firstName, orderNumber: order.orderNumber, total: rand(order.total), holdMinutes: rules.holdMinutes }, `/account/orders/${order.orderNumber}`);
+  // Wallet credit covers the whole order: there is nothing to send to PayFast, so the order is paid now.
+  if (order.payment.provider === 'wallet') {
+    await confirmPayment(order.payment.id, { providerPaymentId: null, method: 'wallet' });
+    return { order, payment: order.payment, redirect: null, expiresAt };
+  }
   const redirect = buildRedirect({
     reference: order.payment.reference,
     orderNumber: order.orderNumber,

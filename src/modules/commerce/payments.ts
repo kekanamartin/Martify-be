@@ -3,6 +3,7 @@ import type { Payment, Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { logger } from '../../lib/logger';
 import { env } from '../../config/env';
+import { completeTopUp, failTopUp } from '../finance/wallets';
 import { confirmPayment, failPayment } from './orders';
 import { confirmWithPayfast, formBody, isPayfastSource, pfSignature } from './payfast';
 import { toCents } from './pricing';
@@ -62,7 +63,11 @@ export async function handleItn(pairs: [string, string][], ctx: ItnContext): Pro
     if (!ok) return reject(`Source ${ctx.sourceIp} is not a PayFast server`);
   }
   const payment = f.m_payment_id ? await prisma.payment.findUnique({ where: { reference: f.m_payment_id } }) : null;
-  if (!payment) return reject('Unknown payment reference');
+  if (!payment) {
+    const top = f.m_payment_id ? await prisma.walletTopUp.findUnique({ where: { reference: f.m_payment_id } }) : null;
+    if (top) return handleTopUpItn(top, pairs, f, ctx, log, reject);
+    return reject('Unknown payment reference');
+  }
   if (Math.abs(toCents(f.amount_gross) - toCents(payment.amount)) > 1) return reject(`Amount ${f.amount_gross} does not match ${Number(payment.amount).toFixed(2)}`, payment);
   if (payment.providerPaymentId && f.pf_payment_id && payment.providerPaymentId !== f.pf_payment_id) return reject('A different PayFast payment was already recorded for this reference', payment);
   if (env.PAYFAST_MODE !== 'mock') {
@@ -103,4 +108,25 @@ export function buildItn(payment: Pick<Payment, 'reference' | 'amount'>, opts: {
   ];
   const signature = opts.badSignature ? 'deadbeefdeadbeefdeadbeefdeadbeef' : pfSignature(pairs, undefined, { includeEmpty: true });
   return [...pairs, ['signature', signature]];
+}
+
+
+/** The same checks as an order payment, for a wallet top-up. */
+async function handleTopUpItn(
+  top: { id: string; amount: unknown; providerPaymentId: string | null },
+  pairs: [string, string][], f: Record<string, string>, ctx: ItnContext,
+  log: (r: ItnResult, p: Payment | null) => Promise<ItnResult>, reject: (reason: string) => Promise<ItnResult>,
+): Promise<ItnResult> {
+  if (Math.abs(toCents(f.amount_gross) - toCents(top.amount)) > 1) return reject(`Amount ${f.amount_gross} does not match ${Number(top.amount).toFixed(2)}`);
+  if (top.providerPaymentId && f.pf_payment_id && top.providerPaymentId !== f.pf_payment_id) return reject('A different PayFast payment was already recorded for this reference');
+  if (env.PAYFAST_MODE !== 'mock') {
+    const valid = await (ctx.confirm ?? ((raw) => confirmWithPayfast(raw)))(formBody(pairs));
+    if (!valid) return reject('PayFast did not confirm the notification');
+  }
+  const status = String(f.payment_status ?? '').toUpperCase();
+  let outcome: 'processed' | 'duplicate';
+  if (status === 'COMPLETE') outcome = await completeTopUp(top.id, f.pf_payment_id ?? null, f.amount_fee ? Math.abs(toCents(f.amount_fee)) : null);
+  else if (status === 'FAILED' || status === 'CANCELLED') outcome = await failTopUp(top.id, status);
+  else return log({ ok: true, result: 'ignored', reason: `Status ${status || 'missing'} needs no action`, httpStatus: 200 }, null);
+  return log({ ok: true, result: outcome, httpStatus: 200 }, null);
 }

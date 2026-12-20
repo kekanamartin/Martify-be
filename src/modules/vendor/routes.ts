@@ -3,7 +3,7 @@ import { perm, secureRouter } from '../../lib/router';
 import { asyncHandler } from '../../lib/http';
 import { validate } from '../../middleware/validate';
 import { authLimiter } from '../../middleware/rate-limit';
-import { documentUpload, imageUpload } from '../../middleware/upload';
+import { documentUpload, imageUpload, verifyUploadedFiles } from '../../middleware/upload';
 import { prisma } from '../../lib/prisma';
 import { notFound, unprocessable } from '../../lib/errors';
 import { normaliseMobile } from '../auth/service';
@@ -28,6 +28,7 @@ applications.post(
   'public',
   authLimiter,
   documentUpload.fields(s.DOC_TYPES.map((name) => ({ name, maxCount: 1 }))),
+  verifyUploadedFiles,
   asyncHandler(async (req, res) => {
     let raw: unknown;
     try {
@@ -109,7 +110,7 @@ r.put('/bank', portal, validate(s.bankSchema), asyncHandler(async (req, res) => 
   res.json({ profile: vendorProfileView(await svc.getVendorProfile(v.id)), bankChanged: true });
 }));
 
-r.post('/documents', portal, documentUpload.single('file'), validate(z.object({ type: z.enum(s.DOC_TYPES) })), asyncHandler(async (req, res) => {
+r.post('/documents', portal, documentUpload.single('file'), verifyUploadedFiles, validate(z.object({ type: z.enum(s.DOC_TYPES) })), asyncHandler(async (req, res) => {
   const v = await svc.currentVendor(req);
   if (!req.file) throw unprocessable('Choose a file.');
   await svc.storeDocument(v.id, req.body.type, req.file);
@@ -203,7 +204,7 @@ r.delete('/products/:id', write, asyncHandler(async (req, res) => {
 }));
 
 /** Product photo upload. Returns public URLs to include in the product's images. */
-r.post('/uploads/images', write, imageUpload.array('files', 8), asyncHandler(async (req, res) => {
+r.post('/uploads/images', write, imageUpload.array('files', 8), verifyUploadedFiles, asyncHandler(async (req, res) => {
   const v = await svc.approvedVendor(req);
   const files = (req.files ?? []) as Express.Multer.File[];
   if (!files.length) throw unprocessable('Choose at least one photo.');

@@ -55,6 +55,8 @@ export interface RedirectInput {
   lastName: string;
   email: string;
   itemName: string;
+  /** Where the browser returns to (default: the order result page). */
+  returnPath?: string;
 }
 
 /** The form the browser posts to PayFast (or, in mock mode, to the dev payment page). */
@@ -64,8 +66,8 @@ export function buildRedirect(p: RedirectInput) {
   const values: Record<string, string> = {
     merchant_id: env.PAYFAST_MERCHANT_ID || 'mock-merchant',
     merchant_key: env.PAYFAST_MERCHANT_KEY || 'mock-key',
-    return_url: `${appUrl}/payment/result?order=${encodeURIComponent(p.orderNumber)}&outcome=return`,
-    cancel_url: `${appUrl}/payment/result?order=${encodeURIComponent(p.orderNumber)}&outcome=cancelled`,
+    return_url: p.returnPath ? `${appUrl}${p.returnPath}?topup=return` : `${appUrl}/payment/result?order=${encodeURIComponent(p.orderNumber)}&outcome=return`,
+    cancel_url: p.returnPath ? `${appUrl}${p.returnPath}?topup=cancelled` : `${appUrl}/payment/result?order=${encodeURIComponent(p.orderNumber)}&outcome=cancelled`,
     notify_url: `${apiUrl}/api/v1/payments/payfast/itn`,
     name_first: p.firstName.slice(0, 100),
     name_last: p.lastName.slice(0, 100),

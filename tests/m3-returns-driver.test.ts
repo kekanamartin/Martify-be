@@ -140,7 +140,7 @@ describe('customer returns', () => {
     expect((await post(t.marketplace, `/admin/returns/${id}/reject`)).status).toBeGreaterThanOrEqual(409);
   });
 
-  it('is received by the warehouse: restock and damaged stock are both in the ledger, and nothing is refunded', async () => {
+  it('is received by the warehouse: restock and damaged stock are both in the ledger, and the refund follows (Module 4A)', async () => {
     let x = await prisma.returnRequest.findFirstOrThrow({ where: { reference }, include: { items: true } });
     expect(x.status).toBe('APPROVED');
     // The courier collects the return from the customer (mock): the return is now on its way.
@@ -157,9 +157,10 @@ describe('customer returns', () => {
     if (typeof off === 'function') off();
     const done = await prisma.returnRequest.findUniqueOrThrow({ where: { id: x.id } });
     expect(done.status).toBe('RECEIVED');
-    expect(done.refundStatus).toBe('PENDING_MODULE_4');
+    // Module 4A: checking the goods in creates and pays the refund (change-of-mind, so goods only).
+    expect(done.refundStatus).toBe('REFUNDED');
+    expect(await prisma.refund.count({ where: { returnRequestId: done.id, status: 'COMPLETED' } })).toBe(1);
     expect(await prisma.inventoryMovement.count({ where: { reference: done.reference } })).toBeGreaterThanOrEqual(1);
-    expect(await prisma.payment.count({ where: { order: { id: done.orderId }, status: 'REFUNDED' } })).toBe(0);
     expect(heard.length).toBeLessThanOrEqual(1);
     expect((await post(t.warehouse, `/warehouse/returns/${x.id}/receive`, { items: [{ itemId: x.items[0].id, receivedQty: 1 }] })).status).toBe(409);
   });
@@ -287,12 +288,19 @@ describe('notifications and demo data', () => {
         const ids = orders.map((o) => o.id);
         const subs = await prisma.vendorOrder.findMany({ where: { orderId: { in: ids } }, select: { id: true } });
         const sids = subs.map((s) => s.id);
-        await prisma.retailPointFee.deleteMany({ where: { vendorOrderId: { in: sids } } });
-        await prisma.shipmentEvent.deleteMany({ where: { vendorOrderId: { in: sids } } });
-        await prisma.retailPointParcel.deleteMany({ where: { vendorOrderId: { in: sids } } });
-        await prisma.shipment.deleteMany({ where: { vendorOrderId: { in: sids } } });
-        await prisma.payment.deleteMany({ where: { orderId: { in: ids } } });
-        await prisma.order.deleteMany({ where: { id: { in: ids } } }).catch(() => undefined);
+        // Test clean-up of demo data only: the database keeps real financial records, so this transaction says the delete is deliberate.
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('martify.allow_financial_delete', 'on', true)`;
+          await tx.retailPointFee.deleteMany({ where: { vendorOrderId: { in: sids } } });
+          await tx.shipmentEvent.deleteMany({ where: { vendorOrderId: { in: sids } } });
+          await tx.retailPointParcel.deleteMany({ where: { vendorOrderId: { in: sids } } });
+          await tx.shipment.deleteMany({ where: { vendorOrderId: { in: sids } } });
+          await tx.payment.deleteMany({ where: { orderId: { in: ids } } });
+        });
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('martify.allow_financial_delete', 'on', true)`;
+          await tx.order.deleteMany({ where: { id: { in: ids } } });
+        }).catch(() => undefined);
       }
     }
   });

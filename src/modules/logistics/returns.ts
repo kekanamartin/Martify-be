@@ -1,5 +1,6 @@
 import type { Prisma, ReturnRequest } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
+import { logger } from '../../lib/logger';
 import { env } from '../../config/env';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { notify } from '../../services/notifications';
@@ -12,6 +13,7 @@ import { logisticsEvents } from './hooks';
 import { nextReference } from './references';
 import { createShipment, sendToProvider } from './shipments';
 import { recordRetailPointFee } from './retailpoint';
+import { handleReturnReceived } from '../finance/events';
 
 /** Customer returns (Module 3 handles the goods coming back; refunds are Module 4 — see hooks.ts and refund_status). */
 
@@ -19,6 +21,7 @@ export const returnInclude = {
   items: { include: { orderItem: { select: { id: true, name: true, sku: true, imageUrl: true, variantId: true, variantOptions: true, productId: true, quantity: true, cancelledQty: true } } } },
   vendorOrder: { select: { id: true, subOrderNumber: true, trackingNumber: true, status: true, fulfilment: true, warehouseId: true } },
   order: { select: { orderNumber: true } },
+  refund: { select: { id: true, reference: true, amount: true, walletAmount: true, status: true, goodsAmount: true, deliveryAmount: true, completedAt: true, createdAt: true, failureReason: true } },
 } satisfies Prisma.ReturnRequestInclude;
 export type ReturnFull = Prisma.ReturnRequestGetPayload<{ include: typeof returnInclude }>;
 
@@ -26,6 +29,7 @@ export const returnView = (x: ReturnFull) => ({
   id: x.id, reference: x.reference, kind: x.kind, status: x.status, reason: x.reason, window: x.window, details: x.details, method: x.method,
   orderNumber: x.order.orderNumber, subOrderNumber: x.vendorOrder.subOrderNumber, trackingNumber: x.vendorOrder.trackingNumber, parcelStatus: x.vendorOrder.status,
   dropOffRetailPointId: x.dropOffRetailPointId, warehouseId: x.warehouseId, decisionNote: x.decisionNote, refundStatus: x.refundStatus,
+  refund: x.refund ? { id: x.refund.id, reference: x.refund.reference, amount: Number(x.refund.amount), toWallet: Number(x.refund.walletAmount), toOriginal: Number(x.refund.amount) - Number(x.refund.walletAmount), goods: Number(x.refund.goodsAmount), delivery: Number(x.refund.deliveryAmount), status: x.refund.status, failureReason: x.refund.failureReason, at: (x.refund.completedAt ?? x.refund.createdAt).toISOString() } : null,
   requestedAt: x.requestedAt.toISOString(), decidedAt: x.decidedAt?.toISOString() ?? null, inTransitAt: x.inTransitAt?.toISOString() ?? null, receivedAt: x.receivedAt?.toISOString() ?? null,
   items: x.items.map((i) => ({ id: i.id, orderItemId: i.orderItemId, name: i.orderItem.name, sku: i.orderItem.sku, image: i.orderItem.imageUrl, quantity: i.quantity, received: i.receivedQty, outcome: i.outcome, outcomeNote: i.outcomeNote })),
 });
@@ -235,7 +239,9 @@ export async function receiveReturn(id: string, lines: ReceiveLine[], actor: Act
   });
   const done = await prisma.returnRequest.findUniqueOrThrow({ where: { id } });
   if (done.refundStatus === 'PENDING_MODULE_4') {
-    logisticsEvents.emit('return.received', { returnId: x.id, reference: x.reference, orderId: x.orderId, vendorOrderId: x.vendorOrderId, kind: x.kind, items: lines.filter((l) => l.receivedQty > 0).map((l) => ({ orderItemId: byId.get(l.itemId)!.orderItemId, quantity: l.receivedQty, outcome: l.outcome ?? null })) });
+    const ev = { returnId: x.id, reference: x.reference, orderId: x.orderId, vendorOrderId: x.vendorOrderId, kind: x.kind, items: lines.filter((l) => l.receivedQty > 0).map((l) => ({ orderItemId: byId.get(l.itemId)!.orderItemId, quantity: l.receivedQty, outcome: l.outcome ?? null })) };
+    logisticsEvents.emit('return.received', ev);
+    await handleReturnReceived(ev).catch((err) => logger.error({ err, returnId: x.id }, 'refund for a received return failed'));
   }
   if (x.kind === 'CUSTOMER') {
     const u = sub.order.customer.user;

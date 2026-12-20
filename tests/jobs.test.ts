@@ -23,7 +23,7 @@ describe('background jobs and foundation services', () => {
     const stale = await customer('stale@example.test', monthsAgo(7), null);
     const recent = await customer('recent@example.test', monthsAgo(2), null);
     const used = await customer('used@example.test', monthsAgo(9), monthsAgo(8));
-    const result = await deleteUnusedAccounts();
+    const result = await deleteUnusedAccounts(new Date(), { dryRun: false });
     expect(result.deleted).toBeGreaterThanOrEqual(1);
     expect(await prisma.user.findUnique({ where: { id: stale.id } })).toBeNull();
     expect(await prisma.user.findUnique({ where: { id: recent.id } })).not.toBeNull();
@@ -38,7 +38,7 @@ describe('background jobs and foundation services', () => {
   it('reads the retention period from settings', async () => {
     await prisma.setting.update({ where: { key: 'retention.unused_account_months' }, data: { value: 12 } });
     const nine = await customer('nine.months@example.test', monthsAgo(9), null);
-    await deleteUnusedAccounts();
+    await deleteUnusedAccounts(new Date(), { dryRun: false });
     expect(await prisma.user.findUnique({ where: { id: nine.id } })).not.toBeNull();
     await prisma.setting.update({ where: { key: 'retention.unused_account_months' }, data: { value: 6 } });
   });

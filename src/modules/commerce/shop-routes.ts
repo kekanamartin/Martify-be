@@ -11,6 +11,7 @@ import { normaliseIp } from './payfast';
 import { handleItn } from './payments';
 import { buildLines, cartItemsFor, loadPricingRules, placeOrder, quote, quoteView, type CartRequestItem } from './checkout';
 import { buildRedirect } from './payfast';
+import { walletForCheckout } from '../finance/wallets';
 import { prepareRetry } from './orders';
 import { PROMOTION_TYPE_LABEL, PROMOTION_TYPE_SLUG, livePromotionWhere, promotionTypeFromSlug } from './promotions-service';
 import { labelFor } from './status';
@@ -344,16 +345,16 @@ const checkoutBase = z.object({
 checkoutRoutes.post('/quote', self, couponLimiter, validate(checkoutBase), asyncHandler(async (req, res) => {
   const c = await customerFor(req.user!.id);
   const qt = await quote(c, await cartItemsFor(c.id), req.body);
-  res.json(quoteView(qt, req.body.deliveryMethod));
+  res.json({ ...quoteView(qt, req.body.deliveryMethod), wallet: await walletForCheckout(c.id, qt.totals.totalCents) });
 }));
 
 /** Places the order and returns the PayFast form to post. The order is only paid once the ITN is verified. */
-checkoutRoutes.post('', self, checkoutLimiter, validate(checkoutBase.extend({ acceptTerms: z.literal(true, { errorMap: () => ({ message: 'Please accept the Terms and Conditions.' }) }) })), asyncHandler(async (req, res) => {
+checkoutRoutes.post('', self, checkoutLimiter, validate(checkoutBase.extend({ walletAmount: z.number().min(0).max(1_000_000).optional(), acceptTerms: z.literal(true, { errorMap: () => ({ message: 'Please accept the Terms and Conditions.' }) }) })), asyncHandler(async (req, res) => {
   const c = await customerFor(req.user!.id);
   const u = req.user!;
   const result = await placeOrder({ id: u.id, email: u.email, firstName: u.firstName, lastName: u.lastName }, c, req.body);
   const order = await prisma.order.findUniqueOrThrow({ where: { id: result.order.id }, include: orderInclude });
-  res.status(201).json({ order: orderDetailView(order), payment: { reference: result.payment.reference, amount: num(result.payment.amount), mode: result.payment.mode, payBy: result.expiresAt.toISOString() }, redirect: result.redirect });
+  res.status(201).json({ order: orderDetailView(order), payment: { reference: result.payment.reference, amount: num(result.payment.amount), mode: result.payment.mode, payBy: result.expiresAt.toISOString() }, walletAmount: num(order.walletAmount), redirect: result.redirect });
 }));
 
 /** Pay again for an unpaid order (after a failed or abandoned payment). Holds the stock again. */

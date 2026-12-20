@@ -61,7 +61,14 @@ const completeBody = z.object({
 /** Sends the ITN PayFast would send (server to server), then returns the browser like PayFast does. */
 r.post('/complete', 'public', validate(completeBody), asyncHandler(async (req, res) => {
   const payment = await prisma.payment.findUnique({ where: { reference: req.body.m_payment_id }, include: { order: { select: { orderNumber: true } } } });
-  if (!payment) throw notFound('Payment');
+  if (!payment) {
+    const top = await prisma.walletTopUp.findUnique({ where: { reference: req.body.m_payment_id } });
+    if (!top) throw notFound('Payment');
+    await handleItn(buildItn({ reference: top.reference, amount: top.amount }, { status: req.body.outcome, orderNumber: 'TOPUP' }), { sourceIp: '127.0.0.1', simulated: true });
+    const appUrl = env.APP_URL.replace(/\/$/, '');
+    res.redirect(303, safeReturn(req.body.outcome === 'CANCELLED' ? req.body.cancel_url : req.body.return_url, `${appUrl}/account/wallet?topup=${req.body.outcome}`));
+    return;
+  }
   // PayFast also sends an ITN (status CANCELLED) when the buyer cancels on its page.
   await handleItn(buildItn(payment, { status: req.body.outcome, orderNumber: payment.order.orderNumber }), { sourceIp: '127.0.0.1', simulated: true });
   const app = env.APP_URL.replace(/\/$/, '');
@@ -86,7 +93,14 @@ const itnBody = z.object({
 /** Fires a signed (or deliberately broken) ITN at the real handler and returns its verdict. */
 r.post('/itn', 'public', validate(itnBody), asyncHandler(async (req, res) => {
   const payment = await prisma.payment.findUnique({ where: { reference: req.body.reference }, include: { order: { select: { orderNumber: true } } } });
-  if (!payment) throw notFound('Payment');
+  if (!payment) {
+    const top = await prisma.walletTopUp.findUnique({ where: { reference: req.body.reference } });
+    if (!top) throw notFound('Payment');
+    const tp = buildItn({ reference: top.reference, amount: top.amount }, { status: req.body.status, amount: req.body.amount, badSignature: req.body.badSignature, pfPaymentId: req.body.pfPaymentId, orderNumber: 'TOPUP' });
+    const tr = await handleItn(tp, { sourceIp: '127.0.0.1', simulated: true });
+    res.status(tr.httpStatus).json({ result: tr.result, reason: tr.reason ?? null, payload: Object.fromEntries(tp) });
+    return;
+  }
   const pairs = buildItn(payment, { status: req.body.status, amount: req.body.amount, badSignature: req.body.badSignature, pfPaymentId: req.body.pfPaymentId, orderNumber: payment.order.orderNumber });
   const result = await handleItn(pairs, { sourceIp: '127.0.0.1', simulated: true });
   res.status(result.httpStatus).json({ result: result.result, reason: result.reason ?? null, payload: Object.fromEntries(pairs) });

@@ -11,6 +11,7 @@ import { advance, findParcel, notifyParcel, runAfter, type After } from './parce
 import { inRetailPoint, needRetailPointAssignment, requireRetailPoint, scopeFor, type Scope } from './scope';
 import { collectParcel, issueCode, markReady, returnUncollected, rpParcelFull, type RpParcelFull } from './retailpoint';
 import { parseCode } from './collection-code';
+import { collectionCodeLimiter } from '../../middleware/rate-limit';
 import { manifestView } from './dc-routes';
 
 /** Retail Point portal: receive parcels by scan, put them on the shelf, hand them over with the code, return what was not collected. */
@@ -136,7 +137,7 @@ r.post('/parcels/:id/resend-code', portal, validate(idParam, 'params'), asyncHan
 const collectBody = z.object({ trackingNumber: z.string().trim().min(5).max(60).optional(), code: z.string().trim().min(4).max(80) });
 
 /** Hand-over. `code` is the customer's 6-digit code, or the text of their QR code (then the tracking number is not needed). */
-r.post('/collect', portal, validate(collectBody), asyncHandler(async (req, res) => {
+r.post('/collect', portal, collectionCodeLimiter, validate(collectBody), asyncHandler(async (req, res) => {
   const b = req.body as z.infer<typeof collectBody>;
   const parsed = parseCode(b.code);
   const tracking = (parsed.trackingNumber ?? b.trackingNumber)?.toUpperCase();

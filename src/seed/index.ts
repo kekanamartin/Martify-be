@@ -6,6 +6,7 @@ import { PERMISSIONS, ROLES, ROLE_KEYS } from '../rbac/permissions';
 import { ensureSettings } from '../services/settings';
 import { ensureTemplates } from '../services/notifications';
 import { seedLogistics } from './logistics';
+import { seedCommissionRules } from './finance';
 import { CATEGORIES, COUPONS, CUSTOMER_ADDRESSES, PRODUCTS, PROMOTIONS, PROVINCES, RETAIL_POINTS, SEED_PASSWORD, USERS, VENDORS } from './data';
 
 /** Roles, permissions and settings: needed in every environment (production too). */
@@ -62,6 +63,7 @@ export async function seedReference(prisma: PrismaClient) {
       await prisma.category.upsert({ where: { slug }, update: {}, create: { slug, name, parentId: parent.id, sortOrder: j } });
     }
   }
+  await seedCommissionRules(prisma);
 }
 
 /** Fake users, vendors and products for development, demos and tests. Never run in production. */

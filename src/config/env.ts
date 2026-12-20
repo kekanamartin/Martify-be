@@ -14,6 +14,8 @@ const schema = z.object({
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
   JWT_TTL: z.string().default('7d'),
   DATA_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'DATA_ENCRYPTION_KEY must be 64 hex characters'),
+  // Optional: the key used before a rotation. Old data is still readable while it is re-encrypted with the new key.
+  DATA_ENCRYPTION_KEY_PREVIOUS: z.string().regex(/^[0-9a-fA-F]{64}$/, 'DATA_ENCRYPTION_KEY_PREVIOUS must be 64 hex characters').optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   STORAGE_DRIVER: z.enum(['local', 's3']).default('local'),
   STORAGE_LOCAL_DIR: z.string().default('./storage'),
@@ -85,4 +87,13 @@ if (isProd && env.SHIPDAY_MODE === 'mock') {
 }
 if (isProd && /^0+$/.test(env.DATA_ENCRYPTION_KEY)) {
   throw new Error('Set a real DATA_ENCRYPTION_KEY in production');
+}
+if (env.CORS_ORIGINS.split(',').some((o) => o.trim() === '*')) {
+  throw new Error('CORS_ORIGINS must list the real website addresses, not *');
+}
+if (isProd && env.JWT_SECRET.length < 32) {
+  throw new Error('Use a JWT_SECRET of at least 32 characters in production');
+}
+if (isProd && env.CORS_ORIGINS.split(',').some((o) => !/^https:\/\//.test(o.trim()))) {
+  throw new Error('CORS_ORIGINS must be https addresses in production');
 }
