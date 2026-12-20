@@ -9,3 +9,6 @@ coverage/
 *.log
 
 .local-pg-old/
+
+backups/
+restore-files/
