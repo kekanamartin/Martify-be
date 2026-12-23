@@ -10,11 +10,15 @@
 // Money is stored as Decimal(12,2) in ZAR. Every commercial rule lives in `settings`.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  // "native" = this computer (Windows, macOS or Linux); "rhel-openssl-3.0.x" = Vercel and AWS Lambda.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
   provider = "postgresql"
+  // The app uses DATABASE_URL (on Vercel: the pooled address). Migrations on a hosted database use the direct address:
+  // see scripts/migrate-deploy.mts (npm run db:deploy:direct), which copies DIRECT_URL into DATABASE_URL for that one command.
   url      = env("DATABASE_URL")
 }
 
@@ -2322,4 +2326,30 @@ model IntegrationLog {
   @@index([status, createdAt])
   @@index([reference])
   @@map("integration_logs")
+}
+
+/// One row per background job. The scheduler on Vercel (Vercel Cron) takes a lease here so a job never runs twice at the same time,
+/// and the row shows when each job last ran and how it ended.
+model JobLock {
+  name           String    @id
+  lockedUntil    DateTime  @map("locked_until")
+  lockedBy       String?   @map("locked_by")
+  lastStartedAt  DateTime? @map("last_started_at")
+  lastFinishedAt DateTime? @map("last_finished_at")
+  /// ok | failed
+  lastStatus     String?   @map("last_status")
+  lastError      String?   @map("last_error")
+  lastDurationMs Int?      @map("last_duration_ms")
+
+  @@map("job_locks")
+}
+
+/// Counters for the sign-in and one-time-code limits when several server instances share them (RATE_LIMIT_STORE=postgres).
+model RateLimitHit {
+  key     String   @id
+  hits    Int
+  resetAt DateTime @map("reset_at")
+
+  @@index([resetAt])
+  @@map("rate_limit_hits")
 }

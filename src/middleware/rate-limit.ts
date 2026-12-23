@@ -1,6 +1,7 @@
 import type { Request } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import { isTest } from '../config/env';
+import { env, isTest, onVercel } from '../config/env';
+import { PgRateLimitStore } from './rate-limit-store';
 
 const message = (text: string) => ({ error: { code: 'rate_limited', message: text } });
 
@@ -13,6 +14,9 @@ const limitOf = (production: number) => () => (isTest ? (process.env.RATE_LIMIT_
 const who = (req: Request) => (req.user?.id ? `u:${req.user.id}` : `ip:${ipKeyGenerator(req.ip ?? '0.0.0.0')}`);
 const whoAndEmail = (req: Request) => `${who(req)}|${String(req.body?.email ?? '').toLowerCase().slice(0, 120)}`;
 
+/** Shared counters (PostgreSQL) on Vercel or when RATE_LIMIT_STORE=postgres; in-memory counters otherwise. */
+const sharedStore = (env.RATE_LIMIT_STORE ?? (onVercel ? 'postgres' : 'memory')) === 'postgres';
+
 export function makeLimiter(opts: { windowMs: number; limit: number; text: string; key?: (req: Request) => string }) {
   return rateLimit({
     windowMs: opts.windowMs,
@@ -21,6 +25,7 @@ export function makeLimiter(opts: { windowMs: number; limit: number; text: strin
     legacyHeaders: false,
     keyGenerator: opts.key ?? ((req) => who(req)),
     message: message(opts.text),
+    ...(sharedStore ? { store: new PgRateLimitStore(opts.text) } : {}),
   });
 }
 

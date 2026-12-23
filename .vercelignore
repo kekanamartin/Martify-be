@@ -1,0 +1,21 @@
+# Not needed by the serverless function (keeps the upload small and keeps local data off Vercel).
+.env
+.env.*
+!.env.example
+node_modules
+dist
+coverage
+storage
+backups
+restore-files
+.local-pg
+.local-pg-old
+.test-pg
+.test-storage
+.tmp-*
+tests
+docs
+scripts
+*.tgz
+*.zip
+*.dump

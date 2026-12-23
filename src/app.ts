@@ -5,11 +5,13 @@ import pinoHttp from 'pino-http';
 import crypto from 'node:crypto';
 import { env, isProd } from './config/env';
 import { logger } from './lib/logger';
-import { localRoot } from './services/storage';
+import { localRoot, storage } from './services/storage';
+import { cronRoutes } from './modules/internal/cron';
 import { authenticate } from './middleware/authenticate';
 import { apiLimiter } from './middleware/rate-limit';
 import { originGuard } from './middleware/origin-guard';
 import { errorHandler, notFoundHandler } from './middleware/error-handler';
+import { notFound } from './lib/errors';
 import authRoutes from './modules/auth/routes';
 import catalogueRoutes from './modules/catalogue/routes';
 import publicRoutes from './modules/public/routes';
@@ -50,6 +52,8 @@ import { walletRoutes, vendorFinanceRoutes, earningsRoutes, disputeRoutes } from
 
 export const API_PREFIX = '/api/v1';
 
+const MIME_BY_EXT: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+
 export function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -64,7 +68,7 @@ export function createApp() {
         return id;
       },
       customLogLevel: (_req, res, err) => (err || res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info'),
-      autoLogging: { ignore: (req) => req.url === `${API_PREFIX}/health` },
+      autoLogging: { ignore: (req) => req.url === `${API_PREFIX}/health` || req.url === `${API_PREFIX}/health/live` },
     }),
   );
   const allowedOrigins = env.CORS_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean);
@@ -84,7 +88,26 @@ export function createApp() {
   app.use(express.urlencoded({ extended: false, limit: '1mb', verify: (req, _res, buf) => { (req as unknown as { rawBody?: string }).rawBody = buf.toString('utf8'); } }));
 
   // Public files only (product images). Vendor documents live under private/ and are never served here.
-  app.use('/files/public', express.static(`${localRoot}/public`, { fallthrough: false, maxAge: '7d', index: false }));
+  if (storage.name === 'local') {
+    app.use('/files/public', express.static(`${localRoot}/public`, { fallthrough: false, maxAge: '7d', index: false }));
+  } else {
+    // Bucket storage: the API hands the file on, so PUBLIC_FILES_URL can simply be API_PUBLIC_URL/files. With a public bucket
+    // or CDN address in PUBLIC_FILES_URL, browsers go there directly and never reach this route.
+    app.get(/^\/files\/(public\/[a-z0-9/_-]+\/[0-9a-f-]{36}\.[a-z0-9]+)$/i, async (req, res, next) => {
+      try {
+        const key = String(req.params[0]);
+        const data = await storage.get(key).catch(() => null);
+        if (!data) return next(notFound('File'));
+        const type = MIME_BY_EXT[key.slice(key.lastIndexOf('.') + 1).toLowerCase()] ?? 'application/octet-stream';
+        res.set({ 'Content-Type': type, 'Cache-Control': 'public, max-age=604800', 'X-Content-Type-Options': 'nosniff' }).send(data);
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  // Scheduler calls (Vercel Cron): own secret, no sign-in, answered before everything else on the API.
+  app.use(`${API_PREFIX}/internal/cron`, cronRoutes.router);
 
   const api = express.Router();
   api.use(apiLimiter);

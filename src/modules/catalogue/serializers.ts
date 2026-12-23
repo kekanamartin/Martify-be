@@ -1,6 +1,7 @@
 import type { Brand, Category, Inventory, Product, ProductImage, ProductVariant, Vendor } from '@prisma/client';
 import { num } from '../../lib/http';
 import type { CategoryTree } from './category-tree';
+import { normalisePublicUrl } from '../../services/storage';
 
 export type ProductWithRelations = Product & {
   vendor: Pick<Vendor, 'id' | 'slug' | 'businessName' | 'city' | 'province' | 'vatRegistered' | 'status'>;
@@ -78,8 +79,8 @@ export function productCard(p: ProductWithRelations, tree: CategoryTree, rules: 
     stock,
     inStock: stock > 0,
     sold: p.soldCount,
-    images: p.images.map((i) => i.url),
-    image: p.images[0]?.url ?? null,
+    images: p.images.map((i) => normalisePublicUrl(i.url)),
+    image: normalisePublicUrl(p.images[0]?.url ?? null),
     weightKg: num(p.weightKg),
     dimensions: dimensionsText(p),
     returnable: p.returnEligible,

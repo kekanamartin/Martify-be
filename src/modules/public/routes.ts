@@ -17,6 +17,11 @@ r.get('/health', 'public', asyncHandler(async (_req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 }));
 
+/** Answers without touching the database: for uptime monitors (the full /health also checks the database). */
+r.get('/health/live', 'public', (_req, res) => {
+  res.json({ status: 'ok', time: new Date().toISOString() });
+});
+
 /** Customer-facing settings (free-delivery threshold, return windows, banners...). */
 r.get('/settings/public', 'public', asyncHandler(async (_req, res) => {
   res.json(await getPublicSettings());

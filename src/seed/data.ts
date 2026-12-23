@@ -4,7 +4,8 @@
  */
 
 /** Same fake password for every seeded account. Listed in README.md. */
-export const SEED_PASSWORD = 'Martify#Test2026';
+/** Password of every demo account. A shared hosted site (staging) must set SEED_DEMO_PASSWORD to its own value before loading demo data. */
+export const SEED_PASSWORD = process.env.SEED_DEMO_PASSWORD || 'Martify#Test2026';
 
 export const PROVINCES = [
   { code: 'GP', name: 'Gauteng', city: 'Midrand' },

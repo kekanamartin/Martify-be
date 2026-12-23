@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { num } from '../../lib/http';
 import type { CategoryTree } from '../catalogue/category-tree';
 import { dimensionsText, variantGroups } from '../catalogue/serializers';
+import { normalisePublicUrl } from '../../services/storage';
 
 export const STATUS_LABEL = { DRAFT: 'Draft', PENDING_REVIEW: 'Pending review', PUBLISHED: 'Published', REJECTED: 'Rejected', ARCHIVED: 'Archived' } as const;
 export const VENDOR_STATUS_LABEL = { PENDING: 'Pending review', APPROVED: 'Approved', REJECTED: 'Rejected', SUSPENDED: 'Suspended' } as const;
@@ -73,8 +74,8 @@ export function vendorProductView(p: VP, tree: CategoryTree, rates: Record<strin
     dimensions: dimensionsText(p),
     returnable: p.returnEligible,
     featured: p.featured,
-    images: p.images.map((i) => i.url),
-    image: p.images[0]?.url ?? null,
+    images: p.images.map((i) => normalisePublicUrl(i.url)),
+    image: normalisePublicUrl(p.images[0]?.url ?? null),
     variants: variantGroups(p.variants),
     /** Each sellable option with its id (used when sending stock to a warehouse). */
     variantRows: p.variants.map((v) => ({ id: v.id, sku: v.sku, options: (v.options ?? {}) as Record<string, string> })),

@@ -5,7 +5,7 @@ import { asyncHandler, pageOf } from '../../lib/http';
 import { validate } from '../../middleware/validate';
 import { prisma } from '../../lib/prisma';
 import { AppError, conflict, notFound } from '../../lib/errors';
-import { env, isProd } from '../../config/env';
+import { env, isProduction } from '../../config/env';
 import { storage } from '../../services/storage';
 import { audit } from '../../services/audit';
 import { adminRouter } from '../admin/router';
@@ -51,7 +51,7 @@ r.get('/logistics/overview', manage, asyncHandler(async (_req, res) => {
     shipments: { open: openShipments, taskNotCreated: unsent },
     attention: { openDiscrepancies: discrepancies, returnsWaitingForDecision: returnsWaiting, webhookEventsIgnored7d: failedWebhooks },
     warehouseQueues: byWarehouse.map((w) => ({ warehouseId: w.warehouseId, parcels: w._count })),
-    shipday: { mode: env.SHIPDAY_MODE, provider: provider().name, webhookConfigured: !!env.SHIPDAY_WEBHOOK_SECRET, simulator: !isProd && env.SHIPDAY_MODE === 'mock' && env.SHIPDAY_SIMULATOR },
+    shipday: { mode: env.SHIPDAY_MODE, provider: provider().name, webhookConfigured: !!env.SHIPDAY_WEBHOOK_SECRET, simulator: !isProduction && env.SHIPDAY_MODE === 'mock' && env.SHIPDAY_SIMULATOR },
   });
 }));
 
@@ -146,7 +146,7 @@ r.get('/logistics/dc-performance', manage, validate(z.object({ from: z.string().
 // ───────────────────────────── mock delivery simulator (development only)
 
 function simulatorAllowed() {
-  if (isProd || !env.SHIPDAY_SIMULATOR) throw new AppError(404, 'Not found.', 'not_found');
+  if (isProduction || !env.SHIPDAY_SIMULATOR) throw new AppError(404, 'Not found.', 'not_found');
   if (env.SHIPDAY_MODE !== 'mock') throw conflict('The simulator only works with the mock delivery provider. With live Shipday, move the delivery from Shipday.');
 }
 

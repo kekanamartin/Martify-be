@@ -20,4 +20,6 @@ export const TEST_ENV: Record<string, string> = {
   API_PUBLIC_URL: 'http://localhost:4000',
   SHIPDAY_MODE: 'mock',
   SHIPDAY_WEBHOOK_SECRET: 'test-shipday-webhook-secret',
+  CRON_SECRET: 'test-cron-secret-only-for-automated-tests',
+  RATE_LIMIT_STORE: 'memory',
 };

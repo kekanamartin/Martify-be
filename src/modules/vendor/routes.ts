@@ -8,6 +8,7 @@ import { prisma } from '../../lib/prisma';
 import { notFound, unprocessable } from '../../lib/errors';
 import { normaliseMobile } from '../auth/service';
 import { storage } from '../../services/storage';
+import { asMulterFile, discardStaged, finalizeBody, finalizeProductImages, loadStaged, presign, presignBody } from '../uploads/staged';
 import { getSettings } from '../../services/settings';
 import { createSession } from '../auth/service';
 import { userView } from '../auth/user-view';
@@ -23,6 +24,16 @@ export const applications = secureRouter('/vendor-applications');
  * Multi-step vendor registration, submitted at the end as one multipart request:
  * field "data" holds the JSON form; files are named by document type (id, address, bank, cipc, vat, bbbee).
  */
+/**
+ * Direct upload of the application documents (needed on Vercel, where request bodies are limited to about 4.5 MB):
+ * ask for signed upload addresses here, send each file straight to the bucket, then submit the form as JSON
+ * { data: {...form}, uploads: { id: { uploadId, name }, ... } }. With the local disk, direct is false and the form is sent as before.
+ */
+applications.post('/uploads/presign', 'public', authLimiter, validate(presignBody), asyncHandler(async (req, res) => {
+  if (!storage.directUploads) return void res.json({ direct: false, items: [] });
+  res.json({ direct: true, items: await presign('application-document', 'anon', req.body.files) });
+}));
+
 applications.post(
   '',
   'public',
@@ -32,7 +43,8 @@ applications.post(
   asyncHandler(async (req, res) => {
     let raw: unknown;
     try {
-      raw = JSON.parse(String(req.body?.data ?? '{}'));
+      // Multipart: "data" is a JSON string. Direct upload: the body is JSON and "data" is the form itself.
+      raw = typeof req.body?.data === 'string' ? JSON.parse(req.body.data) : (req.body?.data ?? {});
     } catch {
       throw unprocessable('The application form could not be read.');
     }
@@ -42,8 +54,19 @@ applications.post(
       for (const i of parsed.error.issues) fields[i.path.join('.')] ??= i.message;
       throw unprocessable('Please check the highlighted fields.', { fields });
     }
-    const files = Object.fromEntries(Object.entries((req.files ?? {}) as Record<string, Express.Multer.File[]>).map(([k, v]) => [k, v[0]]));
+    const files: Record<string, Express.Multer.File> = Object.fromEntries(Object.entries((req.files ?? {}) as Record<string, Express.Multer.File[]>).map(([k, v]) => [k, v[0]]));
+    // Files that went straight to the bucket: read them back, check them, and use them like uploaded files.
+    const staged = (req.body?.uploads ?? {}) as Record<string, { uploadId?: string; name?: string }>;
+    const stagedIds: string[] = [];
+    for (const type of s.DOC_TYPES) {
+      const u = staged[type];
+      if (!files[type] && u?.uploadId) {
+        files[type] = asMulterFile(await loadStaged('application-document', 'anon', String(u.uploadId), String(u.name ?? type)));
+        stagedIds.push(String(u.uploadId));
+      }
+    }
     const { vendor, userId } = await svc.submitApplication(parsed.data, files, req);
+    await Promise.all(stagedIds.map(discardStaged));
     const session = req.user ? null : await createSession(userId, req);
     res.status(201).json({
       applicationId: vendor.applicationRef,
@@ -110,10 +133,21 @@ r.put('/bank', portal, validate(s.bankSchema), asyncHandler(async (req, res) => 
   res.json({ profile: vendorProfileView(await svc.getVendorProfile(v.id)), bankChanged: true });
 }));
 
-r.post('/documents', portal, documentUpload.single('file'), verifyUploadedFiles, validate(z.object({ type: z.enum(s.DOC_TYPES) })), asyncHandler(async (req, res) => {
+/** Signed addresses for sending documents straight to the bucket (direct is false with the local disk: upload as before). */
+r.post('/uploads/documents/presign', portal, validate(presignBody), asyncHandler(async (req, res) => {
   const v = await svc.currentVendor(req);
-  if (!req.file) throw unprocessable('Choose a file.');
-  await svc.storeDocument(v.id, req.body.type, req.file);
+  if (!storage.directUploads) return void res.json({ direct: false, items: [] });
+  res.json({ direct: true, items: await presign('vendor-document', v.id, req.body.files) });
+}));
+
+/** One document: a multipart "file", or { type, uploadId, name } after a direct upload. */
+r.post('/documents', portal, documentUpload.single('file'), verifyUploadedFiles, validate(z.object({ type: z.enum(s.DOC_TYPES), uploadId: z.string().max(200).optional(), name: z.string().max(200).optional() })), asyncHandler(async (req, res) => {
+  const v = await svc.currentVendor(req);
+  let file: Express.Multer.File | undefined = req.file;
+  if (!file && req.body.uploadId) file = asMulterFile(await loadStaged('vendor-document', v.id, req.body.uploadId, req.body.name ?? 'document'));
+  if (!file) throw unprocessable('Choose a file.');
+  await svc.storeDocument(v.id, req.body.type, file);
+  if (req.body.uploadId && !req.file) await discardStaged(req.body.uploadId);
   res.status(201).json(vendorProfileView(await svc.getVendorProfile(v.id)));
 }));
 
@@ -210,6 +244,19 @@ r.post('/uploads/images', write, imageUpload.array('files', 8), verifyUploadedFi
   if (!files.length) throw unprocessable('Choose at least one photo.');
   const stored = await Promise.all(files.map((f) => storage.put('public', `product-images/${v.id}`, f.originalname, f.buffer, f.mimetype)));
   res.status(201).json({ items: stored.map((x) => ({ url: x.url, key: x.key, size: x.size })) });
+}));
+
+/** Signed addresses for sending product photos straight to the bucket (direct is false with the local disk). */
+r.post('/uploads/images/presign', write, validate(presignBody), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  if (!storage.directUploads) return void res.json({ direct: false, items: [] });
+  res.json({ direct: true, items: await presign('product-image', v.id, req.body.files) });
+}));
+
+/** After the photos reached the bucket: they are checked, stored publicly and their addresses returned (same answer as /uploads/images). */
+r.post('/uploads/images/finalize', write, validate(finalizeBody), asyncHandler(async (req, res) => {
+  const v = await svc.approvedVendor(req);
+  res.status(201).json({ items: await finalizeProductImages(v.id, req.body.uploads) });
 }));
 
 r.get('/inventory', portal, asyncHandler(async (req, res) => {

@@ -14,6 +14,7 @@ import { walletShare } from '../finance/wallets';
 import { ruleResolver } from '../finance/commissions';
 import { newOrderNumber, newPaymentReference, newTrackingNumber, productWhere, rand, isUuid, type Tx } from './common';
 import { env } from '../../config/env';
+import { normalisePublicUrl } from '../../services/storage';
 
 export interface CheckoutRules extends PricingRules {
   holdMinutes: number;
@@ -181,7 +182,7 @@ export function quoteView(qt: Quote, method: Method) {
         variantOptions: l.variant?.options ?? null,
         name: l.product.name,
         sku: l.variant?.sku ?? l.product.sku,
-        image: l.product.images[0]?.url ?? null,
+        image: normalisePublicUrl(l.product.images[0]?.url ?? null),
         vendorId: l.product.vendor.slug,
         vendorName: l.product.vendor.businessName,
         fulfilment: l.product.fulfilment === 'WAREHOUSE' ? 'warehouse' : 'vendor',
@@ -373,7 +374,7 @@ export async function placeOrder(user: { id: string; email: string; firstName: s
               categoryId: bl.product.categoryId,
               name: bl.product.name,
               sku: bl.variant?.sku ?? bl.product.sku,
-              imageUrl: bl.product.images[0]?.url ?? null,
+              imageUrl: normalisePublicUrl(bl.product.images[0]?.url ?? null),
               quantity: pl.quantity,
               listUnitPrice: fromCents(pl.unitListCents),
               unitPrice: fromCents(pl.unitPriceCents),

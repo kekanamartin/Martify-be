@@ -5,8 +5,7 @@ import { prisma } from '../../lib/prisma';
 import { encrypt } from '../../lib/crypto';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { slugify, uniqueSlug } from '../../lib/slug';
-import { env } from '../../config/env';
-import { storage } from '../../services/storage';
+import { storage, keyFromPublicUrl, normalisePublicUrl } from '../../services/storage';
 import { email, templates } from '../../services/email';
 import { getSettings } from '../../services/settings';
 import { audit } from '../../services/audit';
@@ -214,7 +213,7 @@ type ProductInput = z.infer<typeof productSchema>;
 
 /** Images must be files we stored (or the bundled sample photos). */
 function checkImages(urls: string[]) {
-  const ok = (u: string) => u.startsWith(`${env.PUBLIC_FILES_URL}/public/`) || /^\/images\/[\w.-]+$/.test(u);
+  const ok = (u: string) => keyFromPublicUrl(u) !== null || /^\/images\/[\w.-]+$/.test(u);
   if (urls.some((u) => !ok(u))) throw unprocessable('Upload photos with the photo button.', { fields: { images: 'Upload photos with the photo button.' } });
 }
 
@@ -287,10 +286,11 @@ export async function saveProduct(vendor: Vendor, input: ProductInput, existingI
       await tx.productImage.createMany({
         data: input.images.map((url, i) => ({
           productId: p.id,
-          url,
+          // Saved with today's file-store address, whatever address the browser sent (see normalisePublicUrl).
+          url: normalisePublicUrl(url),
           sortOrder: i,
           alt: input.name,
-          storageKey: url.startsWith(env.PUBLIC_FILES_URL) ? url.slice(env.PUBLIC_FILES_URL.length + 1) : null,
+          storageKey: keyFromPublicUrl(url),
         })),
       });
     }

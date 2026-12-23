@@ -1,0 +1,52 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run vercel-build",
+  "functions": {
+    "api/index.ts": {
+      "maxDuration": 60,
+      "includeFiles": "prisma/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/internal/cron/accounts.delete-unused",
+      "schedule": "30 0 * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/orders.expire-unpaid",
+      "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/privacy.process-deletions",
+      "schedule": "45 0 * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/retailpoint.reminders",
+      "schedule": "5 * * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/logistics.retry-tasks",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/finance.release-funds",
+      "schedule": "10 * * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/finance.weekly-payout",
+      "schedule": "0 4 * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/finance.reconcile",
+      "schedule": "30 1 * * *"
+    }
+  ]
+}

@@ -15,5 +15,5 @@
     "noImplicitReturns": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "prisma", "scripts", "tests"]
+  "include": ["src", "api", "prisma", "scripts", "tests"]
 }

@@ -13,7 +13,7 @@ coverage/
 .local-pg-old/
 .test-pg/
 .test-storage/
-storage/
+/storage/
 backups/
 restore-files/
 
@@ -46,3 +46,6 @@ Thumbs.db
 credentials.json
 service-account*.json
 id_rsa*
+
+# Vercel command-line link (project ids, local settings)
+.vercel

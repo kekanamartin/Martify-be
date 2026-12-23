@@ -172,3 +172,7 @@ A backup folder holds the database dump, the uploaded files, a manifest with row
 - `docs/staging-deployment.md`: Docker images, environment, migrations, PayFast sandbox check. An example compose file for staging is `docker-compose.staging.example.yml`.
 - `docs/shipday-api-check.md`: what to confirm on the real Shipday account.
 - Role guides, training and the owner's credential list (names only): `docs/manuals/`.
+
+## Hosting on Vercel (staging)
+
+The API can run as a Vercel serverless function (`api/index.ts` and `vercel.json`), with Vercel Cron instead of the pg-boss worker, an S3-compatible bucket instead of the local disk, and direct browser-to-bucket uploads. Local development is unchanged. Setup, environment variables, cron schedules, bucket rules and the list of things that could not be checked: [docs/vercel-staging.md](docs/vercel-staging.md).
